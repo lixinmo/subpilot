@@ -77,6 +77,19 @@ cp -R "$APP_PATH" /tmp/subpilot-ipa-stage/Payload/SubPilot.app
 
 chmod 755 /tmp/subpilot-ipa-stage/Payload/SubPilot.app/SubPilot
 xcrun strip -x /tmp/subpilot-ipa-stage/Payload/SubPilot.app/SubPilot 2>/dev/null || true
+python3 - "$REAL_ROOT/" "/tmp/subpilot-ipa-stage/Payload/SubPilot.app/SubPilot" <<'PY'
+import sys
+prefix = sys.argv[1].encode("utf-8")
+path = sys.argv[2]
+with open(path, "rb") as f:
+    data = f.read()
+if prefix in data:
+    pad = (b"./" * ((len(prefix) // 2) + 1))[:len(prefix) - 1] + b"/"
+    assert len(pad) == len(prefix)
+    data = data.replace(prefix, pad)
+    with open(path, "wb") as f:
+        f.write(data)
+PY
 
 if [ -d "/tmp/subpilot-ipa-stage/Payload/SubPilot.app/Frameworks" ]; then
   for fw in /tmp/subpilot-ipa-stage/Payload/SubPilot.app/Frameworks/*.framework; do
