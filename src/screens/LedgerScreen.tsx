@@ -1,0 +1,1344 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useMemo, useState } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  SlidingSegmentedBar,
+  triggerSelectionHaptic,
+} from '../components/AnimatedPrimitives';
+import {
+  BackfillWizardModal,
+  collectUnbilledItems,
+} from '../components/BackfillWizardModal';
+import { DatePickerField } from '../components/DatePickerField';
+import { DropdownOption, DropdownSelect } from '../components/DropdownSelect';
+import { LedgerEntryDetailModal } from '../components/LedgerEntryDetailModal';
+import { SwipeableBottomSheet } from '../components/SwipeableBottomSheet';
+import {
+  ACCOUNT_CURRENCY_OPTIONS,
+  CURRENCY_CATALOG,
+  PRODUCT_CATALOG,
+  THEME,
+} from '../constants/catalog';
+import { useWorkbench } from '../state/useWorkbenchStore';
+import {
+  AccountServiceSlot,
+  AIAccount,
+  AIProductId,
+  CurrencyCode,
+  CustomerSubscription,
+  LedgerEntry,
+  LedgerEntryType,
+  ProductFilter,
+} from '../types/models';
+import {
+  cleanNumber,
+  formatMoney,
+  formatMultiCurrencyTotals,
+  isValidDateString,
+  parseDateString,
+  sumItemsInCNY,
+  toDateString,
+} from '../utils/formatters';
+
+type LedgerViewTab = 'all' | 'income' | 'expense';
+type DateFilterMode = 'all_time' | 'by_month' | 'exact_day';
+
+const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+interface LedgerScreenProps {
+  onOpenExchangeRates: () => void;
+  onInspectAccount?: (account: AIAccount) => void;
+  onInspectCustomer?: (
+    account: AIAccount,
+    service: AccountServiceSlot,
+    customer: CustomerSubscription
+  ) => void;
+}
+
+export const LedgerScreen: React.FC<LedgerScreenProps> = ({
+  onOpenExchangeRates,
+  onInspectAccount,
+  onInspectCustomer,
+}) => {
+  const {
+    accounts,
+    ledgerEntries,
+    productFilter,
+    setProductFilter,
+    currencySettings,
+    toggleDisplayCurrency,
+    addManualLedgerEntry,
+  } = useWorkbench();
+
+  const todayStr = toDateString(new Date());
+  const [viewTab, setViewTab] = useState<LedgerViewTab>('all');
+  const [dateFilterMode, setDateFilterMode] =
+    useState<DateFilterMode>('all_time');
+  const [selectedMonth, setSelectedMonth] = useState(todayStr.slice(0, 7));
+  const [selectedDay, setSelectedDay] = useState(todayStr);
+
+  const [backfillModalOpen, setBackfillModalOpen] = useState(false);
+
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [manualType, setManualType] = useState<LedgerEntryType>('income');
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualSubtitle, setManualSubtitle] = useState('');
+  const [manualAmountText, setManualAmountText] = useState('');
+  const [manualCurrency, setManualCurrency] = useState<CurrencyCode>('CNY');
+  const [manualProduct, setManualProduct] = useState<'none' | AIProductId>(
+    'none'
+  );
+  const [manualDate, setManualDate] = useState(todayStr);
+  const [manualError, setManualError] = useState('');
+
+  const [detailEntry, setDetailEntry] = useState<LedgerEntry | null>(null);
+
+  const shiftMonthStr = (delta: number) => {
+    triggerSelectionHaptic();
+    const [y, m] = selectedMonth.split('-').map(Number);
+    const next = new Date(y, m - 1 + delta, 1);
+    const ny = next.getFullYear();
+    const nm = `${next.getMonth() + 1}`.padStart(2, '0');
+    setSelectedMonth(`${ny}-${nm}`);
+  };
+
+  // 检测尚未补入账本的存量在车客户与在用账号
+  const { unbilledCustomers, unbilledAccounts } = useMemo(() => {
+    const existingIds = new Set(ledgerEntries.map((e) => e.id));
+    const loggedAccIds = new Set(
+      ledgerEntries
+        .filter((e) => e.type === 'expense' && e.accountId)
+        .map((e) => e.accountId!)
+    );
+    const loggedCustIds = new Set(
+      ledgerEntries
+        .filter((e) => e.type === 'income' && e.customerId)
+        .map((e) => e.customerId!)
+    );
+    return collectUnbilledItems(
+      accounts,
+      existingIds,
+      loggedAccIds,
+      loggedCustIds
+    );
+  }, [accounts, ledgerEntries]);
+
+  const totalUnbilledCount =
+    unbilledCustomers.length + unbilledAccounts.length;
+
+  const scopedEntries = useMemo(() => {
+    return ledgerEntries.filter((entry) => {
+      if (productFilter !== 'all') {
+        if (entry.product && entry.product !== productFilter) return false;
+      }
+      if (dateFilterMode === 'by_month') {
+        if (!entry.date.startsWith(selectedMonth)) return false;
+      } else if (dateFilterMode === 'exact_day') {
+        if (entry.date !== selectedDay) return false;
+      }
+      return true;
+    });
+  }, [
+    ledgerEntries,
+    productFilter,
+    dateFilterMode,
+    selectedMonth,
+    selectedDay,
+  ]);
+
+  const totals = useMemo(() => {
+    const incomes = scopedEntries.filter((e) => e.type === 'income');
+    const expenses = scopedEntries.filter((e) => e.type === 'expense');
+
+    const incomeItems = incomes.map((e) => ({
+      price: e.amount,
+      currency: e.currency,
+    }));
+    const expenseItems = expenses.map((e) => ({
+      price: e.amount,
+      currency: e.currency,
+    }));
+
+    const inProgressIncomes = incomes
+      .filter((e) => e.serviceStatus === 'in_progress')
+      .map((e) => ({ price: e.amount, currency: e.currency }));
+    const completedIncomes = incomes
+      .filter((e) => e.serviceStatus !== 'in_progress')
+      .map((e) => ({ price: e.amount, currency: e.currency }));
+
+    const incomeCNY = sumItemsInCNY(incomeItems, currencySettings).totalCNY;
+    const expenseCNY = sumItemsInCNY(expenseItems, currencySettings).totalCNY;
+    const netProfitCNY = incomeCNY - expenseCNY;
+
+    return {
+      incomeCount: incomes.length,
+      expenseCount: expenses.length,
+      incomeText: formatMultiCurrencyTotals(incomeItems, currencySettings),
+      expenseText: formatMultiCurrencyTotals(expenseItems, currencySettings),
+      inProgressIncText: formatMultiCurrencyTotals(
+        inProgressIncomes,
+        currencySettings
+      ),
+      completedIncText: formatMultiCurrencyTotals(
+        completedIncomes,
+        currencySettings
+      ),
+      inProgressIncCount: inProgressIncomes.length,
+      netProfitCNY,
+    };
+  }, [scopedEntries, currencySettings]);
+
+  const visibleEntries = useMemo(() => {
+    if (viewTab === 'income') {
+      return scopedEntries.filter((e) => e.type === 'income');
+    }
+    if (viewTab === 'expense') {
+      return scopedEntries.filter((e) => e.type === 'expense');
+    }
+    return scopedEntries;
+  }, [scopedEntries, viewTab]);
+
+  const groupedByDate = useMemo(() => {
+    const map = new Map<string, LedgerEntry[]>();
+    for (const item of visibleEntries) {
+      const d = item.date || todayStr;
+      const list = map.get(d) ?? [];
+      list.push(item);
+      map.set(d, list);
+    }
+
+    return Array.from(map.entries())
+      .sort(([d1], [d2]) => d2.localeCompare(d1))
+      .map(([date, items]) => {
+        items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        const parsed = parseDateString(date);
+        const weekday = WEEKDAY_NAMES[parsed.getDay()];
+        const dayIncomeText = formatMultiCurrencyTotals(
+          items
+            .filter((x) => x.type === 'income')
+            .map((x) => ({ price: x.amount, currency: x.currency })),
+          currencySettings
+        );
+        const dayExpenseText = formatMultiCurrencyTotals(
+          items
+            .filter((x) => x.type === 'expense')
+            .map((x) => ({ price: x.amount, currency: x.currency })),
+          currencySettings
+        );
+        const hasInc = items.some((x) => x.type === 'income');
+        const hasExp = items.some((x) => x.type === 'expense');
+        return {
+          date,
+          weekday,
+          items,
+          hasInc,
+          hasExp,
+          dayIncomeText,
+          dayExpenseText,
+        };
+      });
+  }, [visibleEntries, currencySettings, todayStr]);
+
+  const currencyOptions = useMemo<DropdownOption<CurrencyCode>[]>(
+    () =>
+      ACCOUNT_CURRENCY_OPTIONS.map((c) => {
+        const m = CURRENCY_CATALOG[c];
+        return {
+          value: c,
+          label: `${m.symbol} ${m.name}`,
+          emoji: m.flag,
+        };
+      }),
+    []
+  );
+
+  const handleSaveManualEntry = async () => {
+    if (!manualTitle.trim()) {
+      setManualError('请填写账目摘要（如：购买土区礼品卡 / 客户补差价）');
+      return;
+    }
+    const amt = Number(manualAmountText);
+    if (manualAmountText.trim() === '' || Number.isNaN(amt) || amt <= 0) {
+      setManualError('请输入大于 0 的金额');
+      return;
+    }
+    if (!isValidDateString(manualDate)) {
+      setManualError('请选择有效日期');
+      return;
+    }
+    await addManualLedgerEntry({
+      type: manualType,
+      date: manualDate,
+      amount: amt,
+      currency: manualCurrency,
+      product: manualProduct === 'none' ? undefined : manualProduct,
+      title: manualTitle.trim(),
+      subtitle: manualSubtitle.trim() || undefined,
+    });
+    setManualModalOpen(false);
+    setManualTitle('');
+    setManualSubtitle('');
+    setManualAmountText('');
+    setManualError('');
+  };
+
+  return (
+    <>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {/* 1. 总账核心看板 */}
+        <View style={styles.summaryCard}>
+          <View style={styles.summaryTopRow}>
+            <View style={styles.netCol}>
+              <Text style={styles.netLabel}>账本净收益（折合人民币）</Text>
+              <Pressable onPress={toggleDisplayCurrency}>
+                <Text
+                  style={[
+                    styles.netBigValue,
+                    totals.netProfitCNY >= 0
+                      ? { color: '#34D399' }
+                      : { color: '#FDA4AF' },
+                  ]}
+                >
+                  {totals.netProfitCNY >= 0 ? '+' : '-'}¥
+                  {cleanNumber(Math.abs(totals.netProfitCNY), 2)}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.summaryTopBtns}>
+              <Pressable
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  onOpenExchangeRates();
+                }}
+                style={styles.rateBtn}
+              >
+                <Ionicons name="sync-outline" size={12.5} color="#CBD5E1" />
+                <Text style={styles.rateBtnText}>
+                  {currencySettings.displayInCNY ? '折合¥' : '原币'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setManualType(viewTab === 'expense' ? 'expense' : 'income');
+                  setManualDate(
+                    dateFilterMode === 'exact_day' ? selectedDay : todayStr
+                  );
+                  setManualError('');
+                  setManualModalOpen(true);
+                }}
+                style={styles.addManualBtn}
+              >
+                <Ionicons name="add-circle" size={14} color="#FFFFFF" />
+                <Text style={styles.addManualBtnText}>记一笔</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          <View style={styles.incExpGrid}>
+            <Pressable
+              onPress={() => {
+                triggerSelectionHaptic();
+                setViewTab(viewTab === 'income' ? 'all' : 'income');
+              }}
+              style={[
+                styles.incExpBox,
+                viewTab === 'income' && styles.incBoxActive,
+              ]}
+            >
+              <View style={styles.incExpHeader}>
+                <Ionicons
+                  name="arrow-down-circle"
+                  size={14}
+                  color="#34D399"
+                />
+                <Text style={styles.incExpLabel}>
+                  总收入 ({totals.incomeCount}笔)
+                </Text>
+              </View>
+              <Text numberOfLines={1} style={styles.incValueText}>
+                {totals.incomeText}
+              </Text>
+              <Text numberOfLines={1} style={styles.incExpFoot}>
+                已完结 {totals.completedIncText} · 服务中{' '}
+                {totals.inProgressIncText}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                triggerSelectionHaptic();
+                setViewTab(viewTab === 'expense' ? 'all' : 'expense');
+              }}
+              style={[
+                styles.incExpBox,
+                viewTab === 'expense' && styles.expBoxActive,
+              ]}
+            >
+              <View style={styles.incExpHeader}>
+                <Ionicons name="arrow-up-circle" size={14} color="#FCA5A5" />
+                <Text style={styles.incExpLabel}>
+                  总支出 ({totals.expenseCount}笔)
+                </Text>
+              </View>
+              <Text numberOfLines={1} style={styles.expValueText}>
+                {totals.expenseText}
+              </Text>
+              <Text numberOfLines={1} style={styles.incExpFoot}>
+                开号首期 / 顺延+1月成本
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* 存量在车客户与在用账号交互式核对补账入口 */}
+        {totalUnbilledCount > 0 && (
+          <Pressable
+            onPress={() => {
+              triggerSelectionHaptic();
+              setBackfillModalOpen(true);
+            }}
+            style={styles.backfillBanner}
+          >
+            <View style={styles.backfillIconCircle}>
+              <Ionicons name="sparkles" size={16} color="#4F46E5" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.backfillTitle}>
+                待补入账单：{unbilledCustomers.length} 位在车客户 ·{' '}
+                {unbilledAccounts.length} 个在用账号
+              </Text>
+              <Text style={styles.backfillDesc}>
+                点击逐项参照详情并确认首次订阅日（不改默认按当前期为第1期，改早可连补历史期）
+              </Text>
+            </View>
+            <View style={styles.backfillConfirmBtn}>
+              <Text style={styles.backfillConfirmText}>核对补账</Text>
+            </View>
+          </Pressable>
+        )}
+
+        {/* 2. 产品筛选 + 明细类别切换 */}
+        <SlidingSegmentedBar<ProductFilter>
+          compact
+          value={productFilter}
+          onChange={setProductFilter}
+          options={[
+            { value: 'all', label: '全部产品', iconName: 'apps-outline' },
+            {
+              value: 'gemini',
+              label: 'Gemini',
+              logo: PRODUCT_CATALOG.gemini.logo,
+            },
+            {
+              value: 'chatgpt',
+              label: 'ChatGPT',
+              logo: PRODUCT_CATALOG.chatgpt.logo,
+            },
+          ]}
+        />
+
+        <SlidingSegmentedBar<LedgerViewTab>
+          value={viewTab}
+          onChange={setViewTab}
+          options={[
+            {
+              value: 'all',
+              label: '总账流水',
+              badge: scopedEntries.length,
+              iconName: 'list-outline',
+            },
+            {
+              value: 'income',
+              label: '收入明细',
+              badge: totals.incomeCount,
+              iconName: 'trending-up-outline',
+            },
+            {
+              value: 'expense',
+              label: '支出明细',
+              badge: totals.expenseCount,
+              iconName: 'trending-down-outline',
+            },
+          ]}
+        />
+
+        {/* 3. 按日期筛选栏 */}
+        <View style={styles.dateFilterBox}>
+          <View style={styles.dateModePills}>
+            {(
+              [
+                { id: 'all_time', label: '全部日期' },
+                { id: 'by_month', label: '按月筛选' },
+                { id: 'exact_day', label: '按具体日期' },
+              ] as const
+            ).map((m) => {
+              const active = dateFilterMode === m.id;
+              return (
+                <Pressable
+                  key={m.id}
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    setDateFilterMode(m.id);
+                  }}
+                  style={[
+                    styles.dateModeChip,
+                    active && styles.dateModeChipActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.dateModeChipText,
+                      active && styles.dateModeChipTextActive,
+                    ]}
+                  >
+                    {m.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {dateFilterMode === 'by_month' && (
+            <View style={styles.monthSelectorBar}>
+              <Pressable
+                hitSlop={6}
+                onPress={() => shiftMonthStr(-1)}
+                style={styles.monthArrowBtn}
+              >
+                <Ionicons
+                  name="chevron-back"
+                  size={16}
+                  color={THEME.textPrimary}
+                />
+              </Pressable>
+              <Text style={styles.monthTitleText}>
+                {selectedMonth} 月度账单
+              </Text>
+              <Pressable
+                hitSlop={6}
+                onPress={() => shiftMonthStr(1)}
+                style={styles.monthArrowBtn}
+              >
+                <Ionicons
+                  name="chevron-forward"
+                  size={16}
+                  color={THEME.textPrimary}
+                />
+              </Pressable>
+            </View>
+          )}
+
+          {dateFilterMode === 'exact_day' && (
+            <DatePickerField
+              value={selectedDay}
+              onChange={setSelectedDay}
+              accentColor="#059669"
+            />
+          )}
+        </View>
+
+        {/* 4. 按日期分组的收支明细列表（含服务状态标签 + 原账单内嵌退费展示） */}
+        {groupedByDate.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Ionicons
+              name="receipt-outline"
+              size={34}
+              color={THEME.textMuted}
+            />
+            <Text style={styles.emptyTitle}>暂无账本明细记录</Text>
+            <Text style={styles.emptyDesc}>
+              新增客户上车、新建账号、点击「+1月」续期时均会自动落入账本；存量数据可点击上方「核对补账」一键补入
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.dateGroupsStack}>
+            {groupedByDate.map((group) => (
+              <View key={group.date} style={styles.dateGroupCard}>
+                <View style={styles.dateGroupHeader}>
+                  <View style={styles.dateHeaderLeft}>
+                    <Ionicons
+                      name="calendar-outline"
+                      size={13.5}
+                      color={THEME.textSecondary}
+                    />
+                    <Text style={styles.dateTitleText}>
+                      {group.date} {group.weekday}
+                    </Text>
+                    <Text style={styles.dateCountText}>
+                      ({group.items.length}笔)
+                    </Text>
+                  </View>
+
+                  <View style={styles.dateHeaderSubtotals}>
+                    {group.hasInc && (
+                      <Text style={styles.dayIncText}>
+                        收 +{group.dayIncomeText}
+                      </Text>
+                    )}
+                    {group.hasExp && (
+                      <Text style={styles.dayExpText}>
+                        支 -{group.dayExpenseText}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+
+                <View style={styles.entriesStack}>
+                  {group.items.map((entry) => {
+                    const isIncome = entry.type === 'income';
+                    const hasInlineRefund =
+                      isIncome &&
+                      typeof entry.refundAmount === 'number' &&
+                      entry.refundAmount > 0;
+                    const origAmt = entry.originalAmount ?? entry.amount;
+
+                    return (
+                      <Pressable
+                        key={entry.id}
+                        onPress={() => {
+                          triggerSelectionHaptic();
+                          setDetailEntry(entry);
+                        }}
+                        style={({ pressed }) => [
+                          styles.entryRow,
+                          pressed && { backgroundColor: '#F8FAFC' },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.entryIconCircle,
+                            isIncome
+                              ? styles.entryIconInc
+                              : styles.entryIconExp,
+                          ]}
+                        >
+                          <Ionicons
+                            name={
+                              entry.category === 'account_renew' ||
+                              entry.category === 'customer_renew'
+                                ? 'refresh'
+                                : hasInlineRefund
+                                ? 'exit-outline'
+                                : isIncome
+                                ? 'add'
+                                : 'remove'
+                            }
+                            size={15}
+                            color={isIncome ? '#059669' : '#E11D48'}
+                          />
+                        </View>
+
+                        <View style={styles.entryTextCol}>
+                          <View style={styles.entryTitleRow}>
+                            <Text numberOfLines={1} style={styles.entryTitle}>
+                              {entry.title}
+                            </Text>
+                            {entry.serviceStatus === 'in_progress' ? (
+                              <View style={styles.statusInProgressPill}>
+                                <Text style={styles.statusInProgressText}>
+                                  {isIncome ? '服务中' : '使用中'}
+                                </Text>
+                              </View>
+                            ) : entry.serviceStatus === 'early_ended' ||
+                              hasInlineRefund ? (
+                              <View style={styles.statusEarlyPill}>
+                                <Text style={styles.statusEarlyText}>
+                                  提前下车
+                                </Text>
+                              </View>
+                            ) : entry.serviceStatus === 'completed' ? (
+                              <View style={styles.statusDonePill}>
+                                <Text style={styles.statusDoneText}>
+                                  已完结
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+
+                          {entry.subtitle ? (
+                            <Text numberOfLines={2} style={styles.entrySub}>
+                              {entry.subtitle}
+                            </Text>
+                          ) : null}
+
+                          {hasInlineRefund && (
+                            <View style={styles.inlineRefundRow}>
+                              <Text style={styles.inlineOrigText}>
+                                原收 +
+                                {formatMoney(
+                                  origAmt,
+                                  entry.currency,
+                                  currencySettings
+                                )}
+                              </Text>
+                              <View style={styles.inlineRefundBadge}>
+                                <Text style={styles.inlineRefundBadgeText}>
+                                  退费 -
+                                  {formatMoney(
+                                    entry.refundAmount!,
+                                    entry.currency,
+                                    currencySettings
+                                  )}
+                                  {entry.refundDate
+                                    ? ` (${entry.refundDate.slice(5)})`
+                                    : ''}
+                                </Text>
+                              </View>
+                            </View>
+                          )}
+                        </View>
+
+                        <View style={styles.entryRightInline}>
+                          <Pressable
+                            hitSlop={6}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              toggleDisplayCurrency();
+                            }}
+                          >
+                            <Text
+                              style={[
+                                styles.entryAmount,
+                                isIncome
+                                  ? { color: '#059669' }
+                                  : { color: '#E11D48' },
+                              ]}
+                            >
+                              {hasInlineRefund ? '实收 +' : isIncome ? '+' : '-'}
+                              {formatMoney(
+                                entry.amount,
+                                entry.currency,
+                                currencySettings
+                              )}
+                            </Text>
+                          </Pressable>
+
+                          <Ionicons
+                            name="chevron-forward"
+                            size={15}
+                            color="#CBD5E1"
+                          />
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+      </ScrollView>
+
+      {/* 账单明细与溯源详情弹窗 */}
+      <LedgerEntryDetailModal
+        entry={detailEntry}
+        onClose={() => setDetailEntry(null)}
+        onInspectAccount={onInspectAccount}
+        onInspectCustomer={onInspectCustomer}
+      />
+
+      {/* 交互式存量核对补账弹窗 */}
+      <BackfillWizardModal
+        visible={backfillModalOpen}
+        unbilledCustomers={unbilledCustomers}
+        unbilledAccounts={unbilledAccounts}
+        onClose={() => setBackfillModalOpen(false)}
+      />
+
+      {/* 手动记一笔弹窗 */}
+      <SwipeableBottomSheet
+        visible={manualModalOpen}
+        onClose={() => setManualModalOpen(false)}
+        maxHeightPct="85%"
+        header={
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>手动记一笔收支</Text>
+            <Pressable onPress={() => setManualModalOpen(false)} hitSlop={8}>
+              <Ionicons
+                name="close-circle"
+                size={24}
+                color={THEME.textMuted}
+              />
+            </Pressable>
+          </View>
+        }
+      >
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={styles.modalBody}
+          keyboardShouldPersistTaps="handled"
+        >
+          <SlidingSegmentedBar<LedgerEntryType>
+            value={manualType}
+            onChange={setManualType}
+            accentColor={manualType === 'income' ? '#059669' : '#E11D48'}
+            options={[
+              {
+                value: 'income',
+                label: '记入收入',
+                iconName: 'add-circle-outline',
+              },
+              {
+                value: 'expense',
+                label: '记入支出',
+                iconName: 'remove-circle-outline',
+              },
+            ]}
+          />
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>账目摘要 *</Text>
+            <TextInput
+              value={manualTitle}
+              onChangeText={setManualTitle}
+              placeholder={
+                manualType === 'income'
+                  ? '如：老客补差价 / 临时单次服务收款'
+                  : '如：采购土区礼品卡 / 节点工具成本'
+              }
+              placeholderTextColor={THEME.textMuted}
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.twoCols}>
+            <View style={[styles.fieldGroup, { flex: 1.15 }]}>
+              <Text style={styles.label}>金额 *</Text>
+              <TextInput
+                value={manualAmountText}
+                onChangeText={setManualAmountText}
+                keyboardType="decimal-pad"
+                placeholder="请输入金额"
+                placeholderTextColor={THEME.textMuted}
+                style={styles.input}
+              />
+            </View>
+            <View style={[styles.fieldGroup, { flex: 1 }]}>
+              <Text style={styles.label}>币种</Text>
+              <DropdownSelect<CurrencyCode>
+                value={manualCurrency}
+                options={currencyOptions}
+                menuTitle="选择币种"
+                onChange={setManualCurrency}
+              />
+            </View>
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>归属产品分类（选填）</Text>
+            <SlidingSegmentedBar<'none' | AIProductId>
+              compact
+              value={manualProduct}
+              onChange={setManualProduct}
+              options={[
+                { value: 'none', label: '通用/不限' },
+                { value: 'gemini', label: 'Gemini' },
+                { value: 'chatgpt', label: 'ChatGPT' },
+              ]}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>发生日期 *</Text>
+            <DatePickerField
+              value={manualDate}
+              onChange={setManualDate}
+              accentColor={manualType === 'income' ? '#059669' : '#E11D48'}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>补充说明（选填）</Text>
+            <TextInput
+              value={manualSubtitle}
+              onChangeText={setManualSubtitle}
+              placeholder="选填备注"
+              placeholderTextColor={THEME.textMuted}
+              style={styles.input}
+            />
+          </View>
+
+          {manualError ? (
+            <Text style={styles.errorText}>{manualError}</Text>
+          ) : null}
+
+          <Pressable
+            onPress={handleSaveManualEntry}
+            style={[
+              styles.saveBtn,
+              {
+                backgroundColor:
+                  manualType === 'income' ? '#059669' : '#E11D48',
+              },
+            ]}
+          >
+            <Text style={styles.saveBtnText}>保存账单记录</Text>
+          </Pressable>
+        </ScrollView>
+      </SwipeableBottomSheet>
+    </>
+  );
+};
+
+const styles = StyleSheet.create({
+  scrollContent: {
+    paddingHorizontal: 15,
+    paddingTop: 2,
+    paddingBottom: 34,
+    gap: 10,
+  },
+  summaryCard: {
+    backgroundColor: '#111827',
+    borderRadius: 20,
+    padding: 15,
+    gap: 11,
+  },
+  summaryTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  netCol: {
+    flex: 1,
+  },
+  netLabel: {
+    color: '#94A3B8',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  netBigValue: {
+    fontSize: 26,
+    fontWeight: '900',
+    letterSpacing: -0.5,
+    marginTop: 2,
+  },
+  summaryTopBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  rateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 9,
+    paddingVertical: 6.5,
+    borderRadius: 9,
+  },
+  rateBtnText: {
+    color: '#E2E8F0',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  addManualBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#4F46E5',
+    paddingHorizontal: 10.5,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  addManualBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  incExpGrid: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  incExpBox: {
+    flex: 1,
+    backgroundColor: 'rgba(255,255,255,0.055)',
+    borderRadius: 13,
+    paddingHorizontal: 11,
+    paddingVertical: 9.5,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.07)',
+    gap: 3,
+  },
+  incBoxActive: {
+    borderColor: '#34D399',
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+  },
+  expBoxActive: {
+    borderColor: '#FB7185',
+    backgroundColor: 'rgba(244, 63, 94, 0.16)',
+  },
+  incExpHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+  },
+  incExpLabel: {
+    color: '#CBD5E1',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  incValueText: {
+    color: '#34D399',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  expValueText: {
+    color: '#FCA5A5',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  incExpFoot: {
+    color: '#94A3B8',
+    fontSize: 10,
+  },
+  backfillBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    borderRadius: 14,
+    padding: 11.5,
+  },
+  backfillIconCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backfillTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#1E1B4B',
+  },
+  backfillDesc: {
+    fontSize: 11,
+    color: '#4338CA',
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  backfillConfirmBtn: {
+    backgroundColor: '#4F46E5',
+    paddingHorizontal: 10.5,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  backfillConfirmText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  dateFilterBox: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    gap: 9,
+  },
+  dateModePills: {
+    flexDirection: 'row',
+    gap: 7,
+  },
+  dateModeChip: {
+    flex: 1,
+    paddingVertical: 6.5,
+    borderRadius: 9,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+  },
+  dateModeChipActive: {
+    backgroundColor: '#0F172A',
+  },
+  dateModeChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: THEME.textSecondary,
+  },
+  dateModeChipTextActive: {
+    color: '#FFFFFF',
+  },
+  monthSelectorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  monthArrowBtn: {
+    padding: 4,
+  },
+  monthTitleText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: THEME.textPrimary,
+  },
+  emptyBox: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 30,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: THEME.border,
+    gap: 7,
+  },
+  emptyTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: THEME.textPrimary,
+  },
+  emptyDesc: {
+    fontSize: 12,
+    color: THEME.textMuted,
+    textAlign: 'center',
+    lineHeight: 17.5,
+  },
+  dateGroupsStack: {
+    gap: 10,
+  },
+  dateGroupCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    overflow: 'hidden',
+  },
+  dateGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 12,
+    paddingVertical: 8.5,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    gap: 8,
+  },
+  dateHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  dateTitleText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: THEME.textPrimary,
+  },
+  dateCountText: {
+    fontSize: 11,
+    color: THEME.textMuted,
+    fontWeight: '600',
+  },
+  dateHeaderSubtotals: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dayIncText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#059669',
+  },
+  dayExpText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#E11D48',
+  },
+  entriesStack: {
+    paddingVertical: 4,
+  },
+  entryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#F1F5F9',
+  },
+  entryIconCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  entryIconInc: {
+    backgroundColor: '#ECFDF5',
+  },
+  entryIconExp: {
+    backgroundColor: '#FFF1F2',
+  },
+  entryTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2.5,
+  },
+  entryTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  entryTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: THEME.textPrimary,
+    flexShrink: 1,
+  },
+  statusInProgressPill: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  statusInProgressText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#4F46E5',
+  },
+  statusEarlyPill: {
+    backgroundColor: '#FFFBEB',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  statusEarlyText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#B45309',
+  },
+  statusDonePill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  statusDoneText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  entrySub: {
+    fontSize: 11,
+    color: THEME.textMuted,
+  },
+  inlineRefundRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 2,
+  },
+  inlineOrigText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  inlineRefundBadge: {
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  inlineRefundBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#E11D48',
+  },
+  entryRightInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  entryAmount: {
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: THEME.textPrimary,
+  },
+  modalBody: {
+    paddingVertical: 14,
+    gap: 12,
+  },
+  fieldGroup: {
+    gap: 6,
+  },
+  twoCols: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  label: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: THEME.textSecondary,
+  },
+  input: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    minHeight: 42,
+    fontSize: 13.5,
+    color: THEME.textPrimary,
+  },
+  errorText: {
+    color: THEME.danger,
+    backgroundColor: THEME.dangerSoft,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  saveBtn: {
+    borderRadius: 13,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  saveBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+});

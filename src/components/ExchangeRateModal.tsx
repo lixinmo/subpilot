@@ -1,12 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -18,7 +17,12 @@ import {
 } from '../constants/catalog';
 import { useWorkbench } from '../state/useWorkbenchStore';
 import { CurrencyCode } from '../types/models';
-import { triggerSelectionHaptic } from './AnimatedPrimitives';
+import { cleanNumber } from '../utils/formatters';
+import {
+  triggerImpactHaptic,
+  triggerSelectionHaptic,
+} from './AnimatedPrimitives';
+import { SwipeableBottomSheet } from './SwipeableBottomSheet';
 
 interface ExchangeRateModalProps {
   visible: boolean;
@@ -27,26 +31,45 @@ interface ExchangeRateModalProps {
 
 const EDITABLE_FOREIGN_CODES: CurrencyCode[] = ['USD', 'TRY', 'BOB', 'HKD'];
 
+function formatSyncTime(iso?: string): string {
+  if (!iso) return '当前使用跨区实付基准汇率';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => `${n}`.padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
 export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
   visible,
   onClose,
 }) => {
   const {
     currencySettings,
+    rateRefreshing,
     toggleDisplayCurrency,
     updateExchangeRates,
+    refreshLiveExchangeRates,
   } = useWorkbench();
 
+  const [usePractical, setUsePractical] = useState(true);
   const [draftRates, setDraftRates] = useState<Record<CurrencyCode, string>>({
     CNY: '1',
-    USD: '7.24',
-    TRY: '0.2',
-    BOB: '1.05',
-    HKD: '0.93',
+    USD: String(DEFAULT_RATES_TO_CNY.USD),
+    TRY: String(DEFAULT_RATES_TO_CNY.TRY),
+    BOB: String(DEFAULT_RATES_TO_CNY.BOB),
+    HKD: String(DEFAULT_RATES_TO_CNY.HKD),
   });
+  const [statusFeedback, setStatusFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!visible) return;
+    setStatusFeedback(null);
+    setUsePractical(currencySettings.usePracticalChannelRate !== false);
     setDraftRates({
       CNY: '1',
       USD: String(currencySettings.ratesToCNY.USD ?? DEFAULT_RATES_TO_CNY.USD),
@@ -54,166 +77,288 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
       BOB: String(currencySettings.ratesToCNY.BOB ?? DEFAULT_RATES_TO_CNY.BOB),
       HKD: String(currencySettings.ratesToCNY.HKD ?? DEFAULT_RATES_TO_CNY.HKD),
     });
-  }, [visible, currencySettings.ratesToCNY]);
+  }, [
+    visible,
+    currencySettings.ratesToCNY,
+    currencySettings.usePracticalChannelRate,
+  ]);
+
+  const handleRefreshPublicRates = async (practicalMode = usePractical) => {
+    triggerImpactHaptic();
+    setStatusFeedback(null);
+    try {
+      const updated = await refreshLiveExchangeRates(practicalMode);
+      setDraftRates({
+        CNY: '1',
+        USD: String(updated.ratesToCNY.USD),
+        TRY: String(updated.ratesToCNY.TRY),
+        BOB: String(updated.ratesToCNY.BOB),
+        HKD: String(updated.ratesToCNY.HKD),
+      });
+      setStatusFeedback({
+        type: 'success',
+        text: `已从「${updated.rateSource ?? '公开外汇源'}」同步最新汇率`,
+      });
+    } catch (e: unknown) {
+      setStatusFeedback({
+        type: 'error',
+        text: e instanceof Error ? e.message : '获取公开汇率失败，请检查网络连接',
+      });
+    }
+  };
 
   const handleSave = async () => {
+    triggerSelectionHaptic();
     const next: Record<CurrencyCode, number> = {
       CNY: 1,
-      USD: Number(draftRates.USD) > 0 ? Number(draftRates.USD) : DEFAULT_RATES_TO_CNY.USD,
-      TRY: Number(draftRates.TRY) > 0 ? Number(draftRates.TRY) : DEFAULT_RATES_TO_CNY.TRY,
-      BOB: Number(draftRates.BOB) > 0 ? Number(draftRates.BOB) : DEFAULT_RATES_TO_CNY.BOB,
-      HKD: Number(draftRates.HKD) > 0 ? Number(draftRates.HKD) : DEFAULT_RATES_TO_CNY.HKD,
+      USD:
+        Number(draftRates.USD) > 0
+          ? Number(draftRates.USD)
+          : DEFAULT_RATES_TO_CNY.USD,
+      TRY:
+        Number(draftRates.TRY) > 0
+          ? Number(draftRates.TRY)
+          : DEFAULT_RATES_TO_CNY.TRY,
+      BOB:
+        Number(draftRates.BOB) > 0
+          ? Number(draftRates.BOB)
+          : DEFAULT_RATES_TO_CNY.BOB,
+      HKD:
+        Number(draftRates.HKD) > 0
+          ? Number(draftRates.HKD)
+          : DEFAULT_RATES_TO_CNY.HKD,
     };
-    await updateExchangeRates(next);
+    await updateExchangeRates(next, {
+      rateSource: '手动自定义汇率',
+      usePracticalChannelRate: usePractical,
+    });
     onClose();
   };
 
+  const tryRateNum = Number(draftRates.TRY) || DEFAULT_RATES_TO_CNY.TRY;
+  const bobRateNum = Number(draftRates.BOB) || DEFAULT_RATES_TO_CNY.BOB;
+
   return (
-    <Modal
+    <SwipeableBottomSheet
       visible={visible}
-      animationType="slide"
-      transparent
-      onRequestClose={onClose}
+      onClose={onClose}
+      maxHeightPct="90%"
+      header={
+        <View style={styles.header}>
+          <View style={styles.headerTitleCol}>
+            <View style={styles.titleLine}>
+              <Ionicons name="globe-outline" size={18} color="#4F46E5" />
+              <Text style={styles.title}>币种显示与跨区实付汇率</Text>
+            </View>
+            <Text style={styles.subtitle}>
+              数据源：公开市场实时汇率 + 跨区礼品卡/外币卡刷卡损耗修正
+            </Text>
+          </View>
+          <Pressable onPress={onClose} hitSlop={8}>
+            <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
+          </Pressable>
+        </View>
+      }
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
       >
-        <Pressable style={styles.backdrop} onPress={onClose} />
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-          <View style={styles.header}>
-            <View>
-              <Text style={styles.title}>币种显示与折算汇率</Text>
-              <Text style={styles.subtitle}>
-                工作台内直接点击任意金额数字，即可随时切换「原币 / 人民币」
+        {/* 当前显示模式切换卡 */}
+        <Pressable onPress={toggleDisplayCurrency} style={styles.modeToggleCard}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.modeTitle}>
+              当前显示：
+              {currencySettings.displayInCNY
+                ? '统一折合人民币 (≈¥)'
+                : '按原始充值币种 (₺ / Bs. / $ / ¥)'}
+            </Text>
+            <Text style={styles.modeDesc}>
+              点此切换，或在主界面直接点任意价格即可秒切
+            </Text>
+          </View>
+          <View style={styles.switchPill}>
+            <Ionicons name="swap-horizontal" size={14} color="#4F46E5" />
+            <Text style={styles.switchPillText}>切换</Text>
+          </View>
+        </Pressable>
+
+        {/* 跨区实付成本修正开关与来源说明（解决裸汇偏低问题） */}
+        <View style={styles.practicalExplainBox}>
+          <View style={styles.practicalSwitchRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.practicalTitle}>
+                按跨区实付成本修正（推荐开启）
+              </Text>
+              <Text style={styles.practicalDesc}>
+                开启后在实时市场汇率基础上自动计入土区买礼品卡溢价(+5.5%)与外币卡刷卡购汇点差(+1.2%~1.4%)，贴合真实入账成本
               </Text>
             </View>
-            <Pressable onPress={onClose} hitSlop={8}>
-              <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
+            <Switch
+              value={usePractical}
+              onValueChange={(val) => {
+                setUsePractical(val);
+              }}
+            />
+          </View>
+
+          {/* 常见套餐实时折算校对预览 */}
+          <View style={styles.previewRow}>
+            <View style={styles.previewChip}>
+              <Text style={styles.previewChipText}>
+                ₺2949.99 ≈ ¥{cleanNumber(2949.99 * tryRateNum, 1)}
+              </Text>
+            </View>
+            <View style={styles.previewChip}>
+              <Text style={styles.previewChipText}>
+                Bs.690 ≈ ¥{cleanNumber(690 * bobRateNum, 1)}
+              </Text>
+            </View>
+            <View style={styles.previewChip}>
+              <Text style={styles.previewChipText}>
+                Bs.1379.99 ≈ ¥{cleanNumber(1379.99 * bobRateNum, 1)}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* 公开实时汇率自动刷新区 */}
+        <View style={styles.liveRefreshBox}>
+          <View style={styles.liveInfoCol}>
+            <View style={styles.liveTitleRow}>
+              <Ionicons name="pulse-outline" size={14} color={THEME.success} />
+              <Text style={styles.liveTitle}>在线刷新最新汇率</Text>
+            </View>
+            <Text numberOfLines={2} style={styles.liveMetaText}>
+              {currencySettings.rateSource
+                ? `${currencySettings.rateSource} · ${formatSyncTime(
+                    currencySettings.lastUpdatedAt
+                  )}`
+                : formatSyncTime(currencySettings.lastUpdatedAt)}
+            </Text>
+          </View>
+
+          <Pressable
+            disabled={rateRefreshing}
+            onPress={() => handleRefreshPublicRates(usePractical)}
+            style={({ pressed }) => [
+              styles.refreshBtn,
+              pressed && !rateRefreshing && { opacity: 0.86 },
+              rateRefreshing && { opacity: 0.7 },
+            ]}
+          >
+            {rateRefreshing ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Ionicons name="refresh" size={14.5} color="#FFFFFF" />
+            )}
+            <Text style={styles.refreshBtnText}>
+              {rateRefreshing ? '刷新中...' : '刷新汇率'}
+            </Text>
+          </Pressable>
+        </View>
+
+        {statusFeedback ? (
+          <View
+            style={[
+              styles.feedbackBanner,
+              statusFeedback.type === 'success'
+                ? styles.feedbackSuccess
+                : styles.feedbackError,
+            ]}
+          >
+            <Ionicons
+              name={
+                statusFeedback.type === 'success'
+                  ? 'checkmark-circle'
+                  : 'alert-circle'
+              }
+              size={15}
+              color={
+                statusFeedback.type === 'success' ? THEME.success : THEME.danger
+              }
+            />
+            <Text
+              style={[
+                styles.feedbackText,
+                {
+                  color:
+                    statusFeedback.type === 'success'
+                      ? THEME.success
+                      : THEME.danger,
+                },
+              ]}
+            >
+              {statusFeedback.text}
+            </Text>
+          </View>
+        ) : null}
+
+        {/* 各外币对人民币汇率手动编辑 */}
+        <View style={styles.ratesSection}>
+          <View style={styles.ratesHeader}>
+            <Text style={styles.sectionLabel}>
+              外币折算人民币汇率（可随时手动微调）
+            </Text>
+            <Pressable
+              onPress={() => {
+                triggerSelectionHaptic();
+                setStatusFeedback(null);
+                setDraftRates({
+                  CNY: '1',
+                  USD: String(DEFAULT_RATES_TO_CNY.USD),
+                  TRY: String(DEFAULT_RATES_TO_CNY.TRY),
+                  BOB: String(DEFAULT_RATES_TO_CNY.BOB),
+                  HKD: String(DEFAULT_RATES_TO_CNY.HKD),
+                });
+              }}
+            >
+              <Text style={styles.resetText}>恢复实付参考值</Text>
             </Pressable>
           </View>
 
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.body}
-            keyboardShouldPersistTaps="handled"
-          >
-            {/* 当前显示模式切换卡 */}
-            <Pressable
-              onPress={toggleDisplayCurrency}
-              style={styles.modeToggleCard}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.modeTitle}>
-                  当前显示：
-                  {currencySettings.displayInCNY
-                    ? '统一折合人民币 (≈¥)'
-                    : '按原始充值币种 (₺ / Bs. / $ / ¥)'}
-                </Text>
-                <Text style={styles.modeDesc}>
-                  点此切换，或在主界面直接点任意价格即可秒切
-                </Text>
-              </View>
-              <View style={styles.switchPill}>
-                <Ionicons name="swap-horizontal" size={14} color="#4F46E5" />
-                <Text style={styles.switchPillText}>切换</Text>
-              </View>
-            </Pressable>
-
-            {/* 各外币对人民币汇率编辑 */}
-            <View style={styles.ratesSection}>
-              <View style={styles.ratesHeader}>
-                <Text style={styles.sectionLabel}>
-                  外币折算人民币汇率（1 外币 = ? ¥）
-                </Text>
-                <Pressable
-                  onPress={() => {
-                    triggerSelectionHaptic();
-                    setDraftRates({
-                      CNY: '1',
-                      USD: String(DEFAULT_RATES_TO_CNY.USD),
-                      TRY: String(DEFAULT_RATES_TO_CNY.TRY),
-                      BOB: String(DEFAULT_RATES_TO_CNY.BOB),
-                      HKD: String(DEFAULT_RATES_TO_CNY.HKD),
-                    });
-                  }}
-                >
-                  <Text style={styles.resetText}>恢复默认汇率</Text>
-                </Pressable>
-              </View>
-
-              {EDITABLE_FOREIGN_CODES.map((code) => {
-                const meta = CURRENCY_CATALOG[code];
-                return (
-                  <View key={code} style={styles.rateRow}>
-                    <View style={styles.rateLeft}>
-                      <View style={styles.symbolBadge}>
-                        <Text style={styles.symbolText}>{meta.symbol}</Text>
-                      </View>
-                      <View>
-                        <Text style={styles.currencyName}>
-                          {meta.name} ({code})
-                        </Text>
-                        <Text style={styles.rateHint}>
-                          1 {code} ≈ ¥{draftRates[code] || '0'}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <TextInput
-                      value={draftRates[code]}
-                      onChangeText={(val) =>
-                        setDraftRates((prev) => ({ ...prev, [code]: val }))
-                      }
-                      keyboardType="decimal-pad"
-                      style={styles.rateInput}
-                    />
+          {EDITABLE_FOREIGN_CODES.map((code) => {
+            const meta = CURRENCY_CATALOG[code];
+            return (
+              <View key={code} style={styles.rateRow}>
+                <View style={styles.rateLeft}>
+                  <View style={styles.symbolBadge}>
+                    <Text style={styles.flagEmoji}>{meta.flag}</Text>
                   </View>
-                );
-              })}
-            </View>
+                  <View>
+                    <Text style={styles.currencyName}>
+                      {meta.name} ({meta.symbol} {code})
+                    </Text>
+                    <Text style={styles.rateHint}>
+                      1 {code} ≈ ¥{draftRates[code] || '0'}
+                    </Text>
+                  </View>
+                </View>
 
-            <Pressable onPress={handleSave} style={styles.saveBtn}>
-              <Text style={styles.saveBtnText}>保存汇率设置</Text>
-            </Pressable>
-          </ScrollView>
+                <TextInput
+                  value={draftRates[code]}
+                  onChangeText={(val) =>
+                    setDraftRates((prev) => ({ ...prev, [code]: val }))
+                  }
+                  keyboardType="decimal-pad"
+                  style={styles.rateInput}
+                />
+              </View>
+            );
+          })}
         </View>
-      </KeyboardAvoidingView>
-    </Modal>
+
+        <Pressable onPress={handleSave} style={styles.saveBtn}>
+          <Ionicons name="checkmark-circle-outline" size={17} color="#FFFFFF" />
+          <Text style={styles.saveBtnText}>保存汇率设置</Text>
+        </Pressable>
+      </ScrollView>
+    </SwipeableBottomSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-  },
-  sheet: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    maxHeight: '85%',
-    paddingHorizontal: 18,
-    paddingBottom: Platform.OS === 'ios' ? 30 : 20,
-  },
-  handle: {
-    width: 38,
-    height: 4.5,
-    borderRadius: 3,
-    backgroundColor: '#CBD5E1',
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 10,
-  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -222,6 +367,14 @@ const styles = StyleSheet.create({
     paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
+  },
+  headerTitleCol: {
+    flex: 1,
+  },
+  titleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   title: {
     fontSize: 17,
@@ -235,7 +388,7 @@ const styles = StyleSheet.create({
   },
   body: {
     paddingVertical: 14,
-    gap: 14,
+    gap: 12,
   },
   modeToggleCard: {
     flexDirection: 'row',
@@ -270,6 +423,115 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: '#4F46E5',
+  },
+  practicalExplainBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 9,
+  },
+  practicalSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  practicalTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: THEME.textPrimary,
+  },
+  practicalDesc: {
+    fontSize: 11,
+    color: THEME.textSecondary,
+    marginTop: 2,
+    lineHeight: 15.5,
+  },
+  previewRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  previewChip: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 7,
+    paddingHorizontal: 7.5,
+    paddingVertical: 3.5,
+  },
+  previewChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  liveRefreshBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#F0FDF4',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10.5,
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+  },
+  liveInfoCol: {
+    flex: 1,
+    gap: 2.5,
+  },
+  liveTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  liveTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  liveMetaText: {
+    fontSize: 11,
+    color: '#047857',
+  },
+  refreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#059669',
+    paddingHorizontal: 12,
+    paddingVertical: 8.5,
+    borderRadius: 10,
+    flexShrink: 0,
+  },
+  refreshBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  feedbackBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  feedbackSuccess: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  feedbackError: {
+    backgroundColor: '#FFF1F2',
+    borderColor: '#FECDD3',
+  },
+  feedbackText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    flex: 1,
   },
   ratesSection: {
     gap: 9,
@@ -315,10 +577,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  symbolText: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: THEME.textPrimary,
+  flagEmoji: {
+    fontSize: 18,
   },
   currencyName: {
     fontSize: 13,
@@ -331,7 +591,7 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   rateInput: {
-    width: 92,
+    width: 98,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#CBD5E1',
@@ -344,10 +604,13 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
   saveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     backgroundColor: '#0F172A',
     borderRadius: 13,
     paddingVertical: 13,
-    alignItems: 'center',
     marginTop: 4,
   },
   saveBtnText: {

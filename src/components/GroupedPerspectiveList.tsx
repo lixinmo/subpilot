@@ -1,8 +1,18 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  ImageSourcePropType,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import {
   ALL_PLATFORM_CHANNELS,
+  CHANNEL_CATALOG,
+  getChannelMeta,
+  IoniconName,
   PLATFORM_CATALOG,
   PRODUCT_CATALOG,
   SERVICE_CATALOG,
@@ -20,9 +30,18 @@ import {
   ViewPerspective,
 } from '../types/models';
 import {
+  countMergedCustomersForStats,
+  getCustomerDisplayName,
+  getCustomerIdentitySummary,
+} from '../utils/customerIdentity';
+import {
   formatMoney,
   formatMultiCurrencyTotals,
+  getCustomerUsedTimeInfo,
+  getEffectiveCustomerRenewalDate,
   getRenewalStatus,
+  isAccountBoundService,
+  parseDateString,
 } from '../utils/formatters';
 import {
   AnimatedCollapsible,
@@ -31,24 +50,31 @@ import {
   triggerImpactHaptic,
   triggerSelectionHaptic,
 } from './AnimatedPrimitives';
+import { DropdownOption, DropdownSelect } from './DropdownSelect';
+import { PlatformDeleteTarget } from './PlatformDeleteModal';
 
 interface CustomerItemWithRef {
   customer: CustomerSubscription;
   account: AIAccount;
   service: AccountServiceSlot;
+  effectiveExpiry: string;
 }
 
 interface PerspectiveGroupBucket {
   id: string;
   title: string;
+  focusTitle: string;
   subtitle: string;
   badgeText: string;
+  badgeLogo?: ImageSourcePropType;
+  badgeIcon?: IoniconName;
   accentColor: string;
   accentSoft: string;
   accounts: AIAccount[];
   platformInfo?: {
     platformType: PaymentPlatform;
     platformAccount: string;
+    canDelete: boolean;
   };
   serviceRefs?: { account: AIAccount; service: AccountServiceSlot }[];
   customers: CustomerItemWithRef[];
@@ -61,8 +87,14 @@ interface GroupedPerspectiveListProps {
   onToggleGroup: (id: string, focusInfo: FocusedContextInfo) => void;
   onEditAccount: (account: AIAccount) => void;
   onCreateAccountWithPreset: (preset: AccountPresetDraft) => void;
+  onDeletePlatformAccount: (target: PlatformDeleteTarget) => void;
   onAddCustomer: (account: AIAccount, service: AccountServiceSlot) => void;
   onEditCustomer: (
+    account: AIAccount,
+    service: AccountServiceSlot,
+    customer: CustomerSubscription
+  ) => void;
+  onOffboardCustomer: (
     account: AIAccount,
     service: AccountServiceSlot,
     customer: CustomerSubscription
@@ -76,12 +108,16 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
   onToggleGroup,
   onEditAccount,
   onCreateAccountWithPreset,
+  onDeletePlatformAccount,
   onAddCustomer,
   onEditCustomer,
+  onOffboardCustomer,
 }) => {
   const {
     focusedGroup,
     urgencyFilter,
+    productFilter,
+    platformSummaries,
     currencySettings,
     toggleDisplayCurrency,
     quickRenewCustomer,
@@ -89,42 +125,18 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
 
   const buckets = useMemo<PerspectiveGroupBucket[]>(() => {
     const sortAccountsByRenewal = (list: AIAccount[]) =>
-      [...list].sort((a, b) => a.renewalDate.localeCompare(b.renewalDate));
-
-    const sortCustomersByRenewal = (list: CustomerItemWithRef[]) =>
-      [...list].sort((a, b) =>
-        a.customer.renewalDate.localeCompare(b.customer.renewalDate)
+      [...list].sort(
+        (a, b) =>
+          parseDateString(a.renewalDate).getTime() -
+          parseDateString(b.renewalDate).getTime()
       );
 
-    if (perspective === 'by_product') {
-      const productOrder: AIProductId[] = ['gemini', 'chatgpt'];
-      return productOrder
-        .map((pid) => {
-          const pMeta = PRODUCT_CATALOG[pid];
-          const matchedAccounts = sortAccountsByRenewal(
-            accounts.filter((a) => a.product === pid)
-          );
-          const custs: CustomerItemWithRef[] = [];
-          for (const acc of matchedAccounts) {
-            for (const svc of acc.services) {
-              for (const c of svc.customers) {
-                custs.push({ customer: c, account: acc, service: svc });
-              }
-            }
-          }
-          return {
-            id: `prod_${pid}`,
-            title: pMeta.name,
-            subtitle: `${matchedAccounts.length} 个订阅账号 · ${custs.length} 组客户`,
-            badgeText: pMeta.shortTag,
-            accentColor: pMeta.accent,
-            accentSoft: pMeta.accentSoft,
-            accounts: matchedAccounts,
-            customers: sortCustomersByRenewal(custs),
-          };
-        })
-        .filter((b) => b.accounts.length > 0);
-    }
+    const sortCustomersByRenewal = (list: CustomerItemWithRef[]) =>
+      [...list].sort(
+        (a, b) =>
+          parseDateString(a.effectiveExpiry).getTime() -
+          parseDateString(b.effectiveExpiry).getTime()
+      );
 
     if (perspective === 'by_service') {
       const serviceOrder: ServiceType[] = [
@@ -148,17 +160,31 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                 matchedAccounts.push(acc);
                 svcRefs.push({ account: acc, service: svc });
                 for (const c of svc.customers) {
-                  custs.push({ customer: c, account: acc, service: svc });
+                  custs.push({
+                    customer: c,
+                    account: acc,
+                    service: svc,
+                    effectiveExpiry: getEffectiveCustomerRenewalDate(
+                      c,
+                      svc.type,
+                      acc.renewalDate
+                    ),
+                  });
                 }
               }
             }
           }
 
+          const merged = countMergedCustomersForStats(custs);
+
           return {
             id: `svc_${sType}`,
             title: sMeta.name,
-            subtitle: `${sMeta.description} · ${custs.length} 组客户`,
+            focusTitle: sMeta.name,
+            subtitle: `${sMeta.description} · ${merged.uniqueCustomerCount} 位客户`,
             badgeText: PRODUCT_CATALOG[sMeta.product].name,
+            badgeLogo: sMeta.logo,
+            badgeIcon: sMeta.iconName,
             accentColor: sMeta.badgeColor,
             accentSoft: sMeta.badgeBg,
             accounts: sortAccountsByRenewal(matchedAccounts),
@@ -169,25 +195,61 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
         .filter((b) => b.accounts.length > 0);
     }
 
-    // perspective === 'by_platform' (按平台账号聚合，支持1个平台账号对应多个ChatGPT与多途径Gemini)
-    const map = new Map<string, AIAccount[]>();
-    for (const acc of accounts) {
-      const normalized = (acc.platformAccount.trim() || '未命名平台账号').toLowerCase();
-      const key = `${acc.platformType}::${normalized}`;
-      const prev = map.get(key) ?? [];
-      prev.push(acc);
-      map.set(key, prev);
+    // perspective === 'by_platform'：同时包含所有已保存平台账号（含 0 绑定账号的平台号），支持直接删除
+    const map = new Map<
+      string,
+      {
+        platformType: PaymentPlatform;
+        platformAccount: string;
+        accounts: AIAccount[];
+      }
+    >();
+
+    // 若未做紧急过滤且为全部产品，把所有已保存的平台账号都展示出来以便管理/删除
+    if (productFilter === 'all' && urgencyFilter === 'all') {
+      for (const ps of platformSummaries) {
+        map.set(ps.key, {
+          platformType: ps.platformType,
+          platformAccount: ps.platformAccount,
+          accounts: [],
+        });
+      }
     }
 
-    return Array.from(map.entries()).map(([key, groupAccounts]) => {
-      const first = groupAccounts[0];
-      const platMeta = PLATFORM_CATALOG[first.platformType];
-      const sortedAccs = sortAccountsByRenewal(groupAccounts);
+    for (const acc of accounts) {
+      const cleanName = acc.platformAccount.trim();
+      const key = `${acc.platformType}::${(
+        cleanName || '__unbound__'
+      ).toLowerCase()}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.accounts.push(acc);
+      } else {
+        map.set(key, {
+          platformType: acc.platformType,
+          platformAccount: cleanName,
+          accounts: [acc],
+        });
+      }
+    }
+
+    return Array.from(map.entries()).map(([key, entry]) => {
+      const platMeta = PLATFORM_CATALOG[entry.platformType];
+      const sortedAccs = sortAccountsByRenewal(entry.accounts);
       const custs: CustomerItemWithRef[] = [];
       for (const acc of sortedAccs) {
         for (const svc of acc.services) {
           for (const c of svc.customers) {
-            custs.push({ customer: c, account: acc, service: svc });
+            custs.push({
+              customer: c,
+              account: acc,
+              service: svc,
+              effectiveExpiry: getEffectiveCustomerRenewalDate(
+                c,
+                svc.type,
+                acc.renewalDate
+              ),
+            });
           }
         }
       }
@@ -195,23 +257,34 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
         sortedAccs.map((a) => ({ price: a.price, currency: a.currency })),
         currencySettings
       );
+      const cleanName = entry.platformAccount || '未绑定平台账号';
 
       return {
         id: `plat_${key}`,
-        title: first.platformAccount.trim() || '未填写平台账号',
+        title: cleanName,
+        focusTitle: `${platMeta.shortLabel} · ${cleanName}`,
         subtitle: `供 ${sortedAccs.length} 个AI账号 · 扣费 ${totalBilling}`,
         badgeText: platMeta.shortLabel,
+        badgeLogo: platMeta.logo,
         accentColor: platMeta.tint,
         accentSoft: platMeta.bg,
         accounts: sortedAccs,
         platformInfo: {
-          platformType: first.platformType,
-          platformAccount: first.platformAccount.trim(),
+          platformType: entry.platformType,
+          platformAccount: entry.platformAccount,
+          canDelete: Boolean(entry.platformAccount),
         },
         customers: sortCustomersByRenewal(custs),
       };
     });
-  }, [perspective, accounts, currencySettings]);
+  }, [
+    perspective,
+    accounts,
+    platformSummaries,
+    productFilter,
+    urgencyFilter,
+    currencySettings,
+  ]);
 
   const triggerKey = `${perspective}-${buckets.length}-${urgencyFilter}`;
 
@@ -233,9 +306,8 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
         const urgentAccountCount = bucket.accounts.filter(
           (a) => getRenewalStatus(a.renewalDate).isUrgent
         ).length;
-        const urgentCustomerCount = bucket.customers.filter(
-          (x) => getRenewalStatus(x.customer.renewalDate).isUrgent
-        ).length;
+        const mergedStats = countMergedCustomersForStats(bucket.customers);
+        const urgentCustomerCount = mergedStats.uniqueUrgentCustomerCount;
 
         const visibleAccounts =
           urgencyFilter === 'urgent_account'
@@ -247,7 +319,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
         const visibleCustomers =
           urgencyFilter === 'urgent_customer'
             ? bucket.customers.filter(
-                (x) => getRenewalStatus(x.customer.renewalDate).isUrgent
+                (x) => getRenewalStatus(x.effectiveExpiry).isUrgent
               )
             : bucket.customers;
 
@@ -261,14 +333,39 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
 
         const focusPayload: FocusedContextInfo = {
           id: bucket.id,
-          title: bucket.title,
+          title: bucket.focusTitle,
           subtitle: bucket.subtitle,
           accentColor: bucket.accentColor,
           accountCount: bucket.accounts.length,
-          customerCount: bucket.customers.length,
+          customerCount: mergedStats.uniqueCustomerCount,
           urgentAccountCount,
           urgentCustomerCount,
         };
+
+        const platformChannelOptions: DropdownOption<string>[] =
+          bucket.platformInfo
+            ? ALL_PLATFORM_CHANNELS.map((slot) => {
+                const count = bucket.accounts.filter(
+                  (a) =>
+                    a.product === slot.product &&
+                    a.subscriptionChannel === slot.channel
+                ).length;
+                const chMeta = CHANNEL_CATALOG[slot.channel];
+                return {
+                  value: `${slot.product}::${slot.channel}`,
+                  label: chMeta.label,
+                  subtitle: chMeta.subtitle,
+                  logo: chMeta.logo,
+                  badgeText: count > 0 ? `已开 ${count} 号` : '空闲可开',
+                  badgeBg: count > 0 ? '#EEF2FF' : '#ECFDF5',
+                  badgeColor: count > 0 ? '#4F46E5' : '#059669',
+                };
+              })
+            : [];
+
+        const freeChannelCount = platformChannelOptions.filter((o) =>
+          o.badgeText?.includes('空闲')
+        ).length;
 
         return (
           <CascadeCardEntrance
@@ -297,6 +394,19 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                         { backgroundColor: bucket.accentSoft },
                       ]}
                     >
+                      {bucket.badgeLogo ? (
+                        <Image
+                          source={bucket.badgeLogo}
+                          style={styles.groupBadgeLogo}
+                          resizeMode="contain"
+                        />
+                      ) : bucket.badgeIcon ? (
+                        <Ionicons
+                          name={bucket.badgeIcon}
+                          size={13}
+                          color={bucket.accentColor}
+                        />
+                      ) : null}
                       <Text
                         style={[
                           styles.groupBadgeText,
@@ -312,8 +422,36 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                   </View>
 
                   <View style={styles.headerRight}>
+                    {bucket.platformInfo?.canDelete && (
+                      <Pressable
+                        hitSlop={8}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          triggerSelectionHaptic();
+                          onDeletePlatformAccount({
+                            platformType: bucket.platformInfo!.platformType,
+                            platformAccount:
+                              bucket.platformInfo!.platformAccount,
+                            accountCount: bucket.accounts.length,
+                          });
+                        }}
+                        style={styles.headerDeletePlatBtn}
+                      >
+                        <Ionicons
+                          name="trash-outline"
+                          size={13.5}
+                          color={THEME.danger}
+                        />
+                      </Pressable>
+                    )}
+
                     {(urgentAccountCount > 0 || urgentCustomerCount > 0) && (
                       <View style={styles.urgentSummaryChip}>
+                        <Ionicons
+                          name="alert-circle"
+                          size={11}
+                          color={THEME.danger}
+                        />
                         <Text style={styles.urgentSummaryText}>
                           {urgentAccountCount > 0
                             ? `${urgentAccountCount}号`
@@ -360,73 +498,99 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
 
               <AnimatedCollapsible expanded={expanded}>
                 <View style={styles.groupBody}>
-                  {/* 按平台账号视角专属：该平台账号下 5 大订阅途径（ChatGPT + Gemini 4途径）占用矩阵与一键加号 */}
+                  {/* 按平台账号视角专属：展示已开途径 + 按途径新增 + 删除平台号按钮 */}
                   {bucket.platformInfo && (
                     <View style={styles.channelMatrixBox}>
                       <View style={styles.matrixHeaderRow}>
-                        <Text style={styles.matrixTitle}>
-                          此平台账号已开途径 / 空闲可开途径（点空闲直接新增）
-                        </Text>
-                      </View>
-                      <View style={styles.matrixChipsWrap}>
-                        {ALL_PLATFORM_CHANNELS.map((slot) => {
-                          const count = bucket.accounts.filter(
-                            (a) =>
-                              a.product === slot.product &&
-                              a.subscriptionChannel === slot.channel
-                          ).length;
-                          const prodMeta = PRODUCT_CATALOG[slot.product];
-                          const occupied = count > 0;
+                        <View style={styles.openedIconsRow}>
+                          <Text style={styles.matrixTitle}>已绑途径:</Text>
+                          {bucket.accounts.length === 0 ? (
+                            <Text style={styles.emptyHint}>暂无绑定账号</Text>
+                          ) : (
+                            ALL_PLATFORM_CHANNELS.filter((slot) =>
+                              bucket.accounts.some(
+                                (a) =>
+                                  a.product === slot.product &&
+                                  a.subscriptionChannel === slot.channel
+                              )
+                            ).map((slot) => {
+                              const count = bucket.accounts.filter(
+                                (a) =>
+                                  a.product === slot.product &&
+                                  a.subscriptionChannel === slot.channel
+                              ).length;
+                              return (
+                                <View
+                                  key={`${slot.product}_${slot.channel}`}
+                                  style={styles.openedMiniBadge}
+                                >
+                                  <Image
+                                    source={slot.logo}
+                                    style={styles.openedMiniLogo}
+                                    resizeMode="contain"
+                                  />
+                                  <Text style={styles.openedMiniText}>
+                                    {slot.shortLabel}
+                                    {count > 1 ? `×${count}` : ''}
+                                  </Text>
+                                </View>
+                              );
+                            })
+                          )}
+                        </View>
 
-                          return (
+                        <View style={styles.platActionBtns}>
+                          {bucket.platformInfo.canDelete && (
                             <Pressable
-                              key={`${slot.product}_${slot.channel}`}
                               onPress={() => {
                                 triggerSelectionHaptic();
-                                onCreateAccountWithPreset({
-                                  product: slot.product,
+                                onDeletePlatformAccount({
                                   platformType:
                                     bucket.platformInfo!.platformType,
                                   platformAccount:
                                     bucket.platformInfo!.platformAccount,
-                                  subscriptionChannel: slot.channel,
+                                  accountCount: bucket.accounts.length,
                                 });
                               }}
-                              style={[
-                                styles.matrixChip,
-                                occupied
-                                  ? {
-                                      backgroundColor: prodMeta.accentSoft,
-                                      borderColor: prodMeta.accentBorder,
-                                    }
-                                  : styles.matrixChipIdle,
-                              ]}
+                              style={styles.deletePlatformChipBtn}
                             >
                               <Ionicons
-                                name={
-                                  occupied ? 'checkmark-circle' : 'add-circle-outline'
-                                }
+                                name="trash-outline"
                                 size={12.5}
-                                color={occupied ? prodMeta.accent : '#64748B'}
+                                color={THEME.danger}
                               />
-                              <Text
-                                style={[
-                                  styles.matrixChipText,
-                                  occupied
-                                    ? { color: prodMeta.accent }
-                                    : { color: '#64748B' },
-                                ]}
-                              >
-                                {slot.shortLabel}
-                                {count > 1
-                                  ? ` (${count}号)`
-                                  : occupied
-                                  ? ' (已开)'
-                                  : ' 空闲'}
+                              <Text style={styles.deletePlatformChipText}>
+                                删除平台号
                               </Text>
                             </Pressable>
-                          );
-                        })}
+                          )}
+
+                          {bucket.platformInfo.platformAccount ? (
+                            <DropdownSelect<string>
+                              compact
+                              value=""
+                              options={platformChannelOptions}
+                              customTriggerLabel={`+ 按途径新增 (空${freeChannelCount})`}
+                              menuTitle={`${PLATFORM_CATALOG[bucket.platformInfo.platformType].shortLabel} · 选择订阅途径新增`}
+                              minMenuWidth={270}
+                              accentColor={bucket.accentColor}
+                              onChange={(compositeKey) => {
+                                const [prod, ch] = compositeKey.split('::') as [
+                                  AIProductId,
+                                  any
+                                ];
+                                onCreateAccountWithPreset({
+                                  product: prod,
+                                  platformType:
+                                    bucket.platformInfo!.platformType,
+                                  platformAccount:
+                                    bucket.platformInfo!.platformAccount,
+                                  subscriptionChannel: ch,
+                                });
+                              }}
+                            />
+                          ) : null}
+                        </View>
                       </View>
                     </View>
                   )}
@@ -445,12 +609,16 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                     </View>
 
                     {visibleAccounts.length === 0 ? (
-                      <Text style={styles.emptyHint}>无临期续费账号</Text>
+                      <Text style={styles.emptyHint}>暂无匹配的 AI 账号</Text>
                     ) : (
                       <View style={styles.rowsGap}>
                         {visibleAccounts.map((acc) => {
                           const st = getRenewalStatus(acc.renewalDate);
-                          const pMeta = PRODUCT_CATALOG[acc.product];
+                          const chMeta = getChannelMeta(
+                            acc.subscriptionChannel,
+                            acc.product
+                          );
+                          const platMeta = PLATFORM_CATALOG[acc.platformType];
                           const matchedSvc = bucket.serviceRefs?.find(
                             (r) => r.account.id === acc.id
                           )?.service;
@@ -466,11 +634,10 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                             >
                               <View style={styles.rowLeft}>
                                 <View style={styles.rowTitleLine}>
-                                  <View
-                                    style={[
-                                      styles.miniProdDot,
-                                      { backgroundColor: pMeta.accent },
-                                    ]}
+                                  <Image
+                                    source={chMeta.logo}
+                                    style={styles.rowChannelLogo}
+                                    resizeMode="contain"
                                   />
                                   <Text
                                     numberOfLines={1}
@@ -486,9 +653,8 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                   numberOfLines={1}
                                   style={styles.rowSubText}
                                 >
-                                  续费 {acc.renewalDate} · 途径:{' '}
-                                  {acc.subscriptionChannel} (
-                                  {PLATFORM_CATALOG[acc.platformType].shortLabel})
+                                  续费 {acc.renewalDate} · {chMeta.label} (
+                                  {platMeta.shortLabel})
                                   {matchedSvc?.type === 'antigravity_family'
                                     ? ` · ${matchedSvc.customers.length}/${matchedSvc.carSize ?? 5}人车`
                                     : matchedSvc?.type === 'flow'
@@ -553,7 +719,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                     )}
                   </View>
 
-                  {/* 轨道二：客户/客户群续费时间 */}
+                  {/* 轨道二：客户/客户群续费与剩余时间 */}
                   <View style={styles.sectionBox}>
                     <View style={styles.sectionTitleRow}>
                       <Ionicons
@@ -562,113 +728,154 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                         color={THEME.textSecondary}
                       />
                       <Text style={styles.sectionTitle}>
-                        客户续费时间 ({visibleCustomers.length})
+                        客户服务状态 ({visibleCustomers.length})
                       </Text>
                     </View>
 
                     {visibleCustomers.length === 0 ? (
-                      <Text style={styles.emptyHint}>暂无匹配的客户续费记录</Text>
+                      <Text style={styles.emptyHint}>暂无匹配的客户记录</Text>
                     ) : (
                       <View style={styles.rowsGap}>
-                        {visibleCustomers.map(({ customer, account, service }) => {
-                          const cSt = getRenewalStatus(customer.renewalDate);
-                          const svcMeta = SERVICE_CATALOG[service.type];
-                          return (
-                            <Pressable
-                              key={customer.id}
-                              onPress={() => {
-                                triggerSelectionHaptic();
-                                onEditCustomer(account, service, customer);
-                              }}
-                              style={styles.timelineRow}
-                            >
-                              <View style={styles.rowLeft}>
-                                <View style={styles.rowTitleLine}>
-                                  <Text
-                                    numberOfLines={1}
-                                    style={styles.rowMainText}
-                                  >
-                                    {customer.name}
-                                  </Text>
-                                  {perspective !== 'by_service' && (
-                                    <View
-                                      style={[
-                                        styles.miniSvcTag,
-                                        { backgroundColor: svcMeta.badgeBg },
-                                      ]}
+                        {visibleCustomers.map(
+                          ({ customer, account, service, effectiveExpiry }) => {
+                            const cSt = getRenewalStatus(effectiveExpiry);
+                            const svcMeta = SERVICE_CATALOG[service.type];
+                            const bound = isAccountBoundService(service.type);
+                            const usedInfo = bound
+                              ? getCustomerUsedTimeInfo(customer.startDate)
+                              : null;
+                            const idSummary =
+                              getCustomerIdentitySummary(customer);
+
+                            const subParts: string[] = [];
+                            if (bound) {
+                              if (usedInfo) subParts.push(usedInfo.label);
+                              subParts.push(`随号剩余: ${cSt.label}`);
+                            } else {
+                              subParts.push(`到期 ${customer.renewalDate}`);
+                            }
+                            subParts.push(
+                              `归属 ${account.alias || account.accountEmail.split('@')[0]}`
+                            );
+                            if (idSummary) subParts.push(idSummary);
+
+                            return (
+                              <Pressable
+                                key={customer.id}
+                                onPress={() => {
+                                  triggerSelectionHaptic();
+                                  onEditCustomer(account, service, customer);
+                                }}
+                                style={styles.timelineRow}
+                              >
+                                <View style={styles.rowLeft}>
+                                  <View style={styles.rowTitleLine}>
+                                    <Ionicons
+                                      name="person-outline"
+                                      size={12.5}
+                                      color={svcMeta.badgeColor}
+                                    />
+                                    <Text
+                                      numberOfLines={1}
+                                      style={styles.rowMainText}
                                     >
-                                      <Text
+                                      {getCustomerDisplayName(customer)}
+                                    </Text>
+                                    {perspective !== 'by_service' && (
+                                      <View
                                         style={[
-                                          styles.miniSvcTagText,
-                                          { color: svcMeta.badgeColor },
+                                          styles.miniSvcTag,
+                                          { backgroundColor: svcMeta.badgeBg },
                                         ]}
                                       >
-                                        {svcMeta.shortName}
-                                      </Text>
-                                    </View>
-                                  )}
-                                </View>
-                                <Text
-                                  numberOfLines={1}
-                                  style={styles.rowSubText}
-                                >
-                                  到期 {customer.renewalDate} · 归属{' '}
-                                  {account.alias ||
-                                    account.accountEmail.split('@')[0]}
-                                </Text>
-                              </View>
-
-                              <View style={styles.rowRight}>
-                                <Pressable
-                                  hitSlop={6}
-                                  onPress={(e) => {
-                                    e.stopPropagation();
-                                    toggleDisplayCurrency();
-                                  }}
-                                >
-                                  <Text style={styles.rowPriceText}>
-                                    {formatMoney(
-                                      customer.price,
-                                      customer.currency,
-                                      currencySettings
+                                        <Text
+                                          style={[
+                                            styles.miniSvcTagText,
+                                            { color: svcMeta.badgeColor },
+                                          ]}
+                                        >
+                                          {svcMeta.shortName}
+                                        </Text>
+                                      </View>
                                     )}
-                                  </Text>
-                                </Pressable>
-                                <View
-                                  style={[
-                                    styles.statusChip,
-                                    { backgroundColor: cSt.bgColor },
-                                  ]}
-                                >
+                                  </View>
                                   <Text
+                                    numberOfLines={1}
+                                    style={styles.rowSubText}
+                                  >
+                                    {subParts.join(' · ')}
+                                  </Text>
+                                </View>
+
+                                <View style={styles.rowRight}>
+                                  <Pressable
+                                    hitSlop={6}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      toggleDisplayCurrency();
+                                    }}
+                                  >
+                                    <Text style={styles.rowPriceText}>
+                                      {formatMoney(
+                                        customer.price,
+                                        customer.currency,
+                                        currencySettings
+                                      )}
+                                    </Text>
+                                  </Pressable>
+                                  <View
                                     style={[
-                                      styles.statusChipText,
-                                      { color: cSt.textColor },
+                                      styles.statusChip,
+                                      { backgroundColor: cSt.bgColor },
                                     ]}
                                   >
-                                    {cSt.shortLabel}
-                                  </Text>
+                                    <Text
+                                      style={[
+                                        styles.statusChipText,
+                                        { color: cSt.textColor },
+                                      ]}
+                                    >
+                                      {cSt.shortLabel}
+                                    </Text>
+                                  </View>
+                                  <Pressable
+                                    hitSlop={5}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      triggerImpactHaptic();
+                                      quickRenewCustomer(
+                                        account.id,
+                                        service.id,
+                                        customer.id,
+                                        1
+                                      );
+                                    }}
+                                    style={styles.plusOneBtn}
+                                  >
+                                    <Text style={styles.plusOneText}>+1月</Text>
+                                  </Pressable>
+                                  <Pressable
+                                    hitSlop={5}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      triggerSelectionHaptic();
+                                      onOffboardCustomer(
+                                        account,
+                                        service,
+                                        customer
+                                      );
+                                    }}
+                                    style={styles.offboardMiniBtn}
+                                  >
+                                    <Text style={styles.offboardMiniText}>
+                                      下车
+                                    </Text>
+                                  </Pressable>
                                 </View>
-                                <Pressable
-                                  hitSlop={6}
-                                  onPress={(e) => {
-                                    e.stopPropagation();
-                                    triggerImpactHaptic();
-                                    quickRenewCustomer(
-                                      account.id,
-                                      service.id,
-                                      customer.id,
-                                      1
-                                    );
-                                  }}
-                                  style={styles.plusOneBtn}
-                                >
-                                  <Text style={styles.plusOneText}>+1月</Text>
-                                </Pressable>
-                              </View>
-                            </Pressable>
-                          );
-                        })}
+                              </Pressable>
+                            );
+                          }
+                        )}
                       </View>
                     )}
                   </View>
@@ -728,11 +935,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     flex: 1,
+    minWidth: 0,
   },
   groupBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
     paddingHorizontal: 8,
     paddingVertical: 3.5,
     borderRadius: 7,
+    flexShrink: 0,
+  },
+  groupBadgeLogo: {
+    width: 14,
+    height: 14,
+    borderRadius: 3.5,
   },
   groupBadgeText: {
     fontSize: 11.5,
@@ -748,10 +965,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
+    flexShrink: 0,
+  },
+  headerDeletePlatBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
+    backgroundColor: '#FFF1F2',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   urgentSummaryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
     backgroundColor: '#FFF1F2',
-    paddingHorizontal: 8,
+    paddingHorizontal: 7.5,
     paddingVertical: 3,
     borderRadius: 999,
     borderWidth: 1,
@@ -791,40 +1020,67 @@ const styles = StyleSheet.create({
     padding: 10,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    gap: 7,
   },
   matrixHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  openedIconsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 5,
+    flex: 1,
+  },
+  platActionBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  deletePlatformChipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    paddingHorizontal: 8,
+    paddingVertical: 4.5,
+    borderRadius: 8,
+  },
+  deletePlatformChipText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: THEME.danger,
   },
   matrixTitle: {
     fontSize: 11.5,
     fontWeight: '700',
     color: THEME.textSecondary,
   },
-  matrixChipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  matrixChip: {
+  openedMiniBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8.5,
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  matrixChipIdle: {
     backgroundColor: '#F8FAFC',
-    borderColor: '#CBD5E1',
-    borderStyle: 'dashed',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 6.5,
+    paddingVertical: 3,
+    borderRadius: 7,
   },
-  matrixChipText: {
-    fontSize: 11,
+  openedMiniLogo: {
+    width: 13.5,
+    height: 13.5,
+    borderRadius: 3,
+  },
+  openedMiniText: {
+    fontSize: 10.5,
     fontWeight: '700',
+    color: THEME.textPrimary,
   },
   sectionBox: {
     gap: 7,
@@ -842,7 +1098,7 @@ const styles = StyleSheet.create({
   emptyHint: {
     fontSize: 12,
     color: THEME.textMuted,
-    paddingVertical: 4,
+    paddingVertical: 2,
   },
   rowsGap: {
     gap: 6,
@@ -853,14 +1109,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
     borderRadius: 11,
-    paddingHorizontal: 10.5,
+    paddingHorizontal: 10,
     paddingVertical: 9,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    gap: 8,
+    gap: 6,
   },
   rowLeft: {
     flex: 1,
+    minWidth: 0,
     gap: 2.5,
   },
   rowTitleLine: {
@@ -868,9 +1125,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
-  miniProdDot: {
-    width: 6.5,
-    height: 6.5,
+  rowChannelLogo: {
+    width: 15,
+    height: 15,
     borderRadius: 3.5,
   },
   rowMainText: {
@@ -904,20 +1161,21 @@ const styles = StyleSheet.create({
   rowRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4.5,
+    flexShrink: 0,
   },
   rowPriceText: {
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '700',
     color: THEME.textPrimary,
   },
   statusChip: {
-    paddingHorizontal: 7,
+    paddingHorizontal: 6,
     paddingVertical: 2.5,
     borderRadius: 6,
   },
   statusChipText: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '700',
   },
   miniAddBtn: {
@@ -929,14 +1187,27 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
   },
   plusOneBtn: {
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 6.5,
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 6,
     paddingVertical: 3.5,
     borderRadius: 6,
   },
   plusOneText: {
     fontSize: 10.5,
     fontWeight: '700',
-    color: '#334155',
+    color: '#4F46E5',
+  },
+  offboardMiniBtn: {
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  offboardMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#0F766E',
   },
 });

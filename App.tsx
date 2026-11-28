@@ -5,6 +5,7 @@ import {
   initialWindowMetrics,
   SafeAreaProvider,
 } from 'react-native-safe-area-context';
+import { PopoverPortalProvider } from './src/components/PopoverPortal';
 import { WorkbenchScreen } from './src/screens/WorkbenchScreen';
 import { WorkbenchProvider } from './src/state/useWorkbenchStore';
 
@@ -42,8 +43,10 @@ export default function App() {
     <RootErrorBoundary>
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
         <WorkbenchProvider>
-          <StatusBar style="dark" />
-          <WorkbenchScreen />
+          <PopoverPortalProvider>
+            <StatusBar style="dark" />
+            <WorkbenchScreen />
+          </PopoverPortalProvider>
         </WorkbenchProvider>
       </SafeAreaProvider>
     </RootErrorBoundary>

@@ -1,12 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -14,8 +13,13 @@ import {
 import {
   ACCOUNT_CURRENCY_OPTIONS,
   CAR_SIZE_OPTIONS,
+  CHANNEL_CATALOG,
   CURRENCY_CATALOG,
   FLOW_MODE_OPTIONS,
+  getFloatingDefaultAccountPrice,
+  getTierIconName,
+  normalizeProductTier,
+  normalizeSubscriptionChannel,
   PLATFORM_CATALOG,
   PRODUCT_CATALOG,
   THEME,
@@ -32,32 +36,43 @@ import {
   SubscriptionChannel,
 } from '../types/models';
 import {
-  addDaysToDateString,
   addMonthsToDateString,
   createDefaultServicesForProduct,
   formatMoney,
+  inferInitialCycleStartDate,
   isValidDateString,
   toDateString,
 } from '../utils/formatters';
 import { triggerSelectionHaptic } from './AnimatedPrimitives';
+import { DatePickerField } from './DatePickerField';
+import { DropdownOption, DropdownSelect } from './DropdownSelect';
+import { PlatformDeleteTarget } from './PlatformDeleteModal';
+import { SwipeableBottomSheet } from './SwipeableBottomSheet';
 
 interface AccountEditorModalProps {
   visible: boolean;
   editingAccount: AIAccount | null;
   presetDraft?: AccountPresetDraft | null;
   onClose: () => void;
+  onRequestDeletePlatformAccount?: (target: PlatformDeleteTarget) => void;
 }
+
+const NEW_PLATFORM_ACCOUNT_KEY = '__new_platform_account__';
+const CUSTOM_TIER_KEY = '__custom_tier__';
 
 export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   visible,
   editingAccount,
   presetDraft,
   onClose,
+  onRequestDeletePlatformAccount,
 }) => {
   const {
     accounts,
+    productFilter,
     upsertAccount,
     deleteAccount,
+    deletePlatformAccount,
     platformSummaries,
     currencySettings,
   } = useWorkbench();
@@ -67,72 +82,156 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   const [alias, setAlias] = useState('');
   const [platformType, setPlatformType] = useState<PaymentPlatform>('apple_id');
   const [platformAccount, setPlatformAccount] = useState('');
+  const [platformAccountMode, setPlatformAccountMode] = useState<
+    'existing' | 'new'
+  >('existing');
   const [channel, setChannel] = useState<SubscriptionChannel>('Google One');
-  const [tier, setTier] = useState('Ultra');
-  const [priceText, setPriceText] = useState('719.99');
+  const [tier, setTier] = useState('Pro');
+  const [isCustomTier, setIsCustomTier] = useState(false);
+
+  // 金额输入框默认留空以支持悬浮默认值（点进去无旧值，无需退格删除即可直接输入）
+  const [priceText, setPriceText] = useState('');
   const [currency, setCurrency] = useState<CurrencyCode>('TRY');
+  const [currencyManuallySet, setCurrencyManuallySet] = useState(false);
+
   const [renewalDate, setRenewalDate] = useState(
     addMonthsToDateString(toDateString(new Date()), 1)
   );
   const [carSize, setCarSize] = useState<CarSize>(5);
   const [flowMode, setFlowMode] = useState<FlowAccessMode>('family_invite');
+  const [recordInitialExpense, setRecordInitialExpense] = useState(true);
+
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [inlinePlatDeleteConfirm, setInlinePlatDeleteConfirm] =
+    useState<PlatformDeleteTarget | null>(null);
 
   useEffect(() => {
     if (!visible) return;
     setErrorMsg('');
     setConfirmDelete(false);
+    setInlinePlatDeleteConfirm(null);
 
     if (editingAccount) {
-      setProduct(editingAccount.product);
+      const normProd = editingAccount.product;
+      const normTier = normalizeProductTier(editingAccount.tier, normProd);
+      const presets = PRODUCT_CATALOG[normProd].presetTiers;
+      setProduct(normProd);
       setAccountEmail(editingAccount.accountEmail);
       setAlias(editingAccount.alias ?? '');
       setPlatformType(editingAccount.platformType);
       setPlatformAccount(editingAccount.platformAccount);
-      setChannel(editingAccount.subscriptionChannel);
-      setTier(editingAccount.tier);
-      setPriceText(String(editingAccount.price));
+      setPlatformAccountMode(
+        editingAccount.platformAccount.trim() ? 'existing' : 'new'
+      );
+      setChannel(
+        normalizeSubscriptionChannel(
+          editingAccount.subscriptionChannel,
+          normProd
+        )
+      );
+      setTier(normTier);
+      setIsCustomTier(!presets.includes(normTier));
       setCurrency(editingAccount.currency);
-      setRenewalDate(editingAccount.renewalDate);
+      setCurrencyManuallySet(true);
 
+      // 若已有价格恰好等于当前组合的悬浮默认值，则输入框置空以保持“悬浮默认”免退格体验
+      const matchedDefault = getFloatingDefaultAccountPrice({
+        platformType: editingAccount.platformType,
+        currency: editingAccount.currency,
+        product: normProd,
+        tier: normTier,
+      });
+      if (
+        matchedDefault !== undefined &&
+        Math.abs(editingAccount.price - matchedDefault) < 0.001
+      ) {
+        setPriceText('');
+      } else {
+        setPriceText(String(editingAccount.price));
+      }
+
+      setRenewalDate(editingAccount.renewalDate);
       const ag = editingAccount.services.find(
         (s) => s.type === 'antigravity_family'
       );
       const fl = editingAccount.services.find((s) => s.type === 'flow');
       setCarSize(ag?.carSize ?? 5);
       setFlowMode(fl?.flowMode ?? 'family_invite');
+      setRecordInitialExpense(false);
     } else if (presetDraft) {
+      const defaultCurr: CurrencyCode =
+        presetDraft.platformType === 'google_play' ? 'BOB' : 'TRY';
+      const defaultTier =
+        presetDraft.product === 'gemini' ? 'Ultra 20x' : 'Plus';
       setProduct(presetDraft.product);
       setAccountEmail('');
       setAlias('');
       setPlatformType(presetDraft.platformType);
       setPlatformAccount(presetDraft.platformAccount);
+      setPlatformAccountMode(
+        presetDraft.platformAccount.trim() ? 'existing' : 'new'
+      );
       setChannel(presetDraft.subscriptionChannel);
-      setTier(PRODUCT_CATALOG[presetDraft.product].presetTiers[0]);
-      setPriceText(presetDraft.product === 'chatgpt' ? '20' : '719.99');
-      setCurrency('TRY');
+      setTier(
+        presetDraft.platformType === 'google_play' &&
+          presetDraft.product === 'chatgpt'
+          ? 'Pro 20x'
+          : defaultTier
+      );
+      setIsCustomTier(false);
+      setPriceText('');
+      setCurrency(defaultCurr);
+      setCurrencyManuallySet(false);
       setRenewalDate(addMonthsToDateString(toDateString(new Date()), 1));
       setCarSize(5);
       setFlowMode('family_invite');
+      setRecordInitialExpense(true);
     } else {
+      const initProd: AIProductId =
+        productFilter === 'chatgpt' ? 'chatgpt' : 'gemini';
       const defaultPlat = platformSummaries[0];
-      setProduct('gemini');
+      const initPlatType = defaultPlat?.platformType ?? 'apple_id';
+      const initCurrency: CurrencyCode =
+        initPlatType === 'google_play' ? 'BOB' : 'TRY';
+      setProduct(initProd);
       setAccountEmail('');
       setAlias('');
-      setPlatformType(defaultPlat?.platformType ?? 'apple_id');
+      setPlatformType(initPlatType);
       setPlatformAccount(defaultPlat?.platformAccount ?? '');
-      setChannel('Google One');
-      setTier('Pro');
-      setPriceText('719.99');
-      setCurrency('TRY');
+      setPlatformAccountMode(defaultPlat ? 'existing' : 'new');
+      setChannel(initProd === 'chatgpt' ? 'ChatGPT' : 'Google One');
+      setTier(
+        initProd === 'gemini'
+          ? 'Ultra 20x'
+          : initPlatType === 'google_play'
+          ? 'Pro 20x'
+          : 'Plus'
+      );
+      setIsCustomTier(false);
+      setPriceText('');
+      setCurrency(initCurrency);
+      setCurrencyManuallySet(false);
       setRenewalDate(addMonthsToDateString(toDateString(new Date()), 1));
       setCarSize(5);
       setFlowMode('family_invite');
+      setRecordInitialExpense(true);
     }
-  }, [visible, editingAccount, presetDraft, platformSummaries]);
+  }, [visible, editingAccount, presetDraft, productFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 统计当前输入的平台账号下，各个途径已经绑定了几个账号（排除正在编辑的自身）
+  // 计算当前组合是否命中 4 项悬浮默认金额（需求 10）
+  const floatingDefaultPrice = useMemo(
+    () =>
+      getFloatingDefaultAccountPrice({
+        platformType,
+        currency,
+        product,
+        tier,
+      }),
+    [platformType, currency, product, tier]
+  );
+
+  // 统计当前平台 + 对应账号下，8大途径各自已绑数量
   const boundCountByChannel = useMemo(() => {
     const clean = platformAccount.trim().toLowerCase();
     const counts: Record<string, number> = {};
@@ -143,7 +242,11 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         acc.platformType === platformType &&
         acc.platformAccount.trim().toLowerCase() === clean
       ) {
-        const key = `${acc.product}::${acc.subscriptionChannel}`;
+        const normCh = normalizeSubscriptionChannel(
+          acc.subscriptionChannel,
+          acc.product
+        );
+        const key = `${acc.product}::${normCh}`;
         counts[key] = (counts[key] ?? 0) + 1;
       }
     }
@@ -152,17 +255,269 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
 
   const handleSwitchProduct = (nextProd: AIProductId) => {
     if (editingAccount) return;
-    triggerSelectionHaptic();
     setProduct(nextProd);
     const meta = PRODUCT_CATALOG[nextProd];
-    // 智能优先选中当前平台账号下尚未占用的途径
     const freeChannel =
       meta.channels.find(
         (ch) => !(boundCountByChannel[`${nextProd}::${ch}`] > 0)
       ) ?? meta.channels[0];
     setChannel(freeChannel);
-    setTier(meta.presetTiers[0]);
+    if (nextProd === 'gemini') {
+      setTier('Ultra 20x');
+    } else {
+      setTier(platformType === 'google_play' ? 'Pro 20x' : 'Plus');
+    }
+    setIsCustomTier(false);
   };
+
+  const handleChangePlatformType = (nextPlat: PaymentPlatform) => {
+    setPlatformType(nextPlat);
+    if (!currencyManuallySet && !editingAccount) {
+      setCurrency(nextPlat === 'google_play' ? 'BOB' : 'TRY');
+    }
+    if (platformAccountMode === 'existing') {
+      const cleanCurr = platformAccount.trim().toLowerCase();
+      const sameEmailOnNext = platformSummaries.find(
+        (p) =>
+          p.platformType === nextPlat &&
+          p.platformAccount.toLowerCase() === cleanCurr
+      );
+      if (sameEmailOnNext) {
+        setPlatformAccount(sameEmailOnNext.platformAccount);
+        setPlatformAccountMode('existing');
+        return;
+      }
+      const firstOnNext = platformSummaries.find(
+        (p) => p.platformType === nextPlat
+      );
+      if (firstOnNext && !editingAccount) {
+        setPlatformAccount(firstOnNext.platformAccount);
+        setPlatformAccountMode('existing');
+      } else {
+        setPlatformAccountMode('new');
+        if (!editingAccount) {
+          setPlatformAccount('');
+        }
+      }
+    }
+  };
+
+  const productOptions: DropdownOption<AIProductId>[] = [
+    {
+      value: 'gemini',
+      label: 'Gemini',
+      subtitle: '支持 8 大途径 · 反重力/Flow/colab/网页端',
+      logo: PRODUCT_CATALOG.gemini.logo,
+      badgeText: 'Google AI',
+      badgeBg: PRODUCT_CATALOG.gemini.accentSoft,
+      badgeColor: PRODUCT_CATALOG.gemini.accent,
+    },
+    {
+      value: 'chatgpt',
+      label: 'ChatGPT',
+      subtitle: 'OpenAI 官方订阅 · GPT 租号服务',
+      logo: PRODUCT_CATALOG.chatgpt.logo,
+      badgeText: 'OpenAI',
+      badgeBg: PRODUCT_CATALOG.chatgpt.accentSoft,
+      badgeColor: PRODUCT_CATALOG.chatgpt.accent,
+    },
+  ];
+
+  const platformTypeOptions: DropdownOption<PaymentPlatform>[] = [
+    {
+      value: 'apple_id',
+      label: PLATFORM_CATALOG.apple_id.label,
+      subtitle: 'iOS App Store 订阅扣款平台',
+      logo: PLATFORM_CATALOG.apple_id.logo,
+    },
+    {
+      value: 'google_play',
+      label: PLATFORM_CATALOG.google_play.label,
+      subtitle: 'Android Google Play 订阅扣款平台',
+      logo: PLATFORM_CATALOG.google_play.logo,
+    },
+  ];
+
+  const platformAccountDropdownOptions = useMemo<
+    DropdownOption<string>[]
+  >(() => {
+    const samePlat = platformSummaries.filter(
+      (p) => p.platformType === platformType
+    );
+    const otherPlat = platformSummaries.filter(
+      (p) => p.platformType !== platformType
+    );
+
+    const ordered = [...samePlat, ...otherPlat];
+    const opts: DropdownOption<string>[] = ordered.map((item, idx) => {
+      const pm = PLATFORM_CATALOG[item.platformType];
+      const isFirstOther =
+        idx === samePlat.length && samePlat.length > 0 && otherPlat.length > 0;
+      return {
+        value: item.key,
+        label: item.platformAccount,
+        subtitle: `${pm.label} · 已关联 ${item.accountCount} 个订阅`,
+        logo: pm.logo,
+        badgeText: `${pm.shortLabel} · ${item.accountCount}号`,
+        badgeBg: pm.bg,
+        badgeColor: pm.tint,
+        dividerBefore: isFirstOther,
+        deletable: true,
+      };
+    });
+
+    const currPm = PLATFORM_CATALOG[platformType];
+    opts.push({
+      value: NEW_PLATFORM_ACCOUNT_KEY,
+      label: `+ 新增 ${currPm.shortLabel} 平台账号...`,
+      subtitle: '可录入新邮箱，或为已有邮箱开通另一平台独立账号',
+      iconName: 'add-circle-outline',
+      iconColor: '#4F46E5',
+      iconBg: '#EEF2FF',
+      dividerBefore: opts.length > 0,
+    });
+
+    return opts;
+  }, [platformSummaries, platformType]);
+
+  const currentPlatformSummary = useMemo(() => {
+    if (platformAccountMode === 'new') return null;
+    const key = `${platformType}::${platformAccount.trim().toLowerCase()}`;
+    return platformSummaries.find((p) => p.key === key) ?? null;
+  }, [platformAccountMode, platformType, platformAccount, platformSummaries]);
+
+  const currentPlatformCompositeKey = currentPlatformSummary
+    ? currentPlatformSummary.key
+    : NEW_PLATFORM_ACCOUNT_KEY;
+
+  const sameEmailOnOtherPlatform = useMemo(() => {
+    const clean = platformAccount.trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      platformSummaries.find(
+        (p) =>
+          p.platformType !== platformType &&
+          p.platformAccount.toLowerCase() === clean
+      ) ?? null
+    );
+  }, [platformAccount, platformType, platformSummaries]);
+
+  const productMeta = PRODUCT_CATALOG[product];
+
+  const channelDropdownOptions = useMemo<
+    DropdownOption<SubscriptionChannel>[]
+  >(() => {
+    return productMeta.channels.map((ch) => {
+      const cm = CHANNEL_CATALOG[ch];
+      const usedCount = boundCountByChannel[`${product}::${ch}`] ?? 0;
+      return {
+        value: ch,
+        label: cm.label,
+        subtitle: cm.subtitle,
+        logo: cm.logo,
+        badgeText: usedCount > 0 ? `已绑 ${usedCount} 号` : '空闲',
+        badgeBg: usedCount > 0 ? '#EEF2FF' : '#ECFDF5',
+        badgeColor: usedCount > 0 ? '#4F46E5' : '#059669',
+      };
+    });
+  }, [productMeta.channels, boundCountByChannel, product]);
+
+  const tierDropdownOptions = useMemo<DropdownOption<string>[]>(() => {
+    const list: DropdownOption<string>[] = productMeta.presetTiers.map((t) => ({
+      value: t,
+      label: t,
+      iconName: getTierIconName(t),
+      iconColor: productMeta.accent,
+      iconBg: productMeta.accentSoft,
+    }));
+    list.push({
+      value: CUSTOM_TIER_KEY,
+      label: '自定义其他类别...',
+      iconName: 'create-outline',
+      iconColor: THEME.textSecondary,
+      dividerBefore: true,
+    });
+    return list;
+  }, [productMeta]);
+
+  const currencyDropdownOptions = useMemo<DropdownOption<CurrencyCode>[]>(
+    () =>
+      ACCOUNT_CURRENCY_OPTIONS.map((code) => {
+        const m = CURRENCY_CATALOG[code];
+        return {
+          value: code,
+          label: `${m.symbol} ${m.name}`,
+          subtitle: code,
+          emoji: m.flag,
+        };
+      }),
+    []
+  );
+
+  const carSizeOptions: DropdownOption<CarSize>[] = useMemo(
+    () =>
+      CAR_SIZE_OPTIONS.map((o) => ({
+        value: o.value,
+        label: o.label,
+        iconName: o.iconName,
+        iconColor: '#6D28D9',
+        iconBg: '#F5F3FF',
+      })),
+    []
+  );
+
+  const flowModeOptions: DropdownOption<FlowAccessMode>[] = useMemo(
+    () =>
+      FLOW_MODE_OPTIONS.map((o) => ({
+        value: o.value,
+        label: o.label,
+        iconName: o.iconName,
+        iconColor: '#2563EB',
+        iconBg: '#EFF6FF',
+      })),
+    []
+  );
+
+  const triggerPlatformAccountDelete = (target: PlatformDeleteTarget) => {
+    if (onRequestDeletePlatformAccount) {
+      onClose();
+      setTimeout(() => {
+        onRequestDeletePlatformAccount(target);
+      }, 220);
+      return;
+    }
+    setInlinePlatDeleteConfirm(target);
+  };
+
+  const handleExecuteInlinePlatDelete = async (
+    mode: 'delete_accounts' | 'unbind_only'
+  ) => {
+    if (!inlinePlatDeleteConfirm) return;
+    const deleted = inlinePlatDeleteConfirm;
+    await deletePlatformAccount(
+      deleted.platformType,
+      deleted.platformAccount,
+      mode
+    );
+    setInlinePlatDeleteConfirm(null);
+    if (
+      platformType === deleted.platformType &&
+      platformAccount.trim().toLowerCase() ===
+        deleted.platformAccount.toLowerCase()
+    ) {
+      setPlatformAccount('');
+      setPlatformAccountMode('new');
+    }
+  };
+
+  const effectiveNumericPrice = useMemo(() => {
+    const trimmed = priceText.trim();
+    if (trimmed === '') {
+      return floatingDefaultPrice;
+    }
+    const parsed = Number(trimmed);
+    return Number.isNaN(parsed) ? NaN : parsed;
+  }, [priceText, floatingDefaultPrice]);
 
   const handleSave = async () => {
     if (!accountEmail.trim()) {
@@ -170,20 +525,25 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       return;
     }
     if (!platformAccount.trim()) {
-      setErrorMsg('请填写所对应的充值平台账号（Apple ID 或 Google Play 账号）');
+      setErrorMsg(
+        `请选择或输入对应的 ${PLATFORM_CATALOG[platformType].shortLabel} 平台账号`
+      );
       return;
     }
     if (!tier.trim()) {
-      setErrorMsg('请选择或输入产品类别（如 Plus / Pro 20x / Ultra）');
+      setErrorMsg('请选择或输入产品类别（如 Pro / Ultra 5x / Ultra 20x）');
       return;
     }
     if (!isValidDateString(renewalDate)) {
-      setErrorMsg('请填写正确的续费日期格式 YYYY-MM-DD');
+      setErrorMsg('请选择有效的续费日期');
       return;
     }
 
-    const numericPrice = Number(priceText);
-    if (Number.isNaN(numericPrice) || numericPrice < 0) {
+    if (effectiveNumericPrice === undefined) {
+      setErrorMsg('当前组合无预设默认价，请手动填写账号充值金额');
+      return;
+    }
+    if (Number.isNaN(effectiveNumericPrice) || effectiveNumericPrice < 0) {
       setErrorMsg('请填写有效的订阅价格数字');
       return;
     }
@@ -200,550 +560,584 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       });
     }
 
-    await upsertAccount({
-      id: editingAccount?.id,
-      product,
-      accountEmail: accountEmail.trim(),
-      alias: alias.trim() || undefined,
-      platformType,
-      platformAccount: platformAccount.trim(),
-      subscriptionChannel: channel,
-      tier: tier.trim(),
-      renewalDate: renewalDate.trim(),
-      price: numericPrice,
-      currency,
-      services,
-    });
+    await upsertAccount(
+      {
+        id: editingAccount?.id,
+        product,
+        accountEmail: accountEmail.trim(),
+        alias: alias.trim() || undefined,
+        platformType,
+        platformAccount: platformAccount.trim(),
+        subscriptionChannel: channel,
+        tier: tier.trim(),
+        renewalDate: renewalDate.trim(),
+        price: effectiveNumericPrice,
+        currency,
+        services,
+      },
+      { recordInitialExpense: !editingAccount && recordInitialExpense }
+    );
 
     onClose();
   };
 
-  const productMeta = PRODUCT_CATALOG[product];
-  const parsedPrice = Number(priceText);
   const showRmbPreview =
-    currency !== 'CNY' && !Number.isNaN(parsedPrice) && parsedPrice > 0;
+    currency !== 'CNY' &&
+    effectiveNumericPrice !== undefined &&
+    !Number.isNaN(effectiveNumericPrice) &&
+    effectiveNumericPrice > 0;
+  const activePlatformMeta = PLATFORM_CATALOG[platformType];
 
   return (
-    <Modal
+    <SwipeableBottomSheet
       visible={visible}
-      animationType="slide"
-      transparent
-      onRequestClose={onClose}
-    >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
-      >
-        <Pressable style={styles.backdrop} onPress={onClose} />
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-          <View style={styles.sheetHeader}>
+      onClose={onClose}
+      maxHeightPct="92%"
+      header={
+        <View style={styles.sheetHeader}>
+          <View style={styles.sheetTitleRow}>
+            <Image
+              source={productMeta.logo}
+              style={styles.headerLogo}
+              resizeMode="contain"
+            />
             <Text style={styles.sheetTitle}>
               {editingAccount ? '设置 AI 产品账号' : '新增 AI 产品账号'}
             </Text>
-            <Pressable onPress={onClose} hitSlop={8}>
-              <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
-            </Pressable>
+          </View>
+          <Pressable onPress={onClose} hitSlop={8}>
+            <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
+          </Pressable>
+        </View>
+      }
+    >
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.formBody}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* 1. AI 产品 + 产品类别 */}
+        <View style={styles.twoCols}>
+          <View style={[styles.fieldGroup, { flex: 1.05 }]}>
+            <Text style={styles.label}>
+              AI 产品 {editingAccount ? '(已锁定)' : '*'}
+            </Text>
+            <DropdownSelect<AIProductId>
+              value={product}
+              options={productOptions}
+              disabled={Boolean(editingAccount)}
+              menuTitle="选择 AI 产品"
+              minMenuWidth={260}
+              accentColor={productMeta.accent}
+              onChange={handleSwitchProduct}
+            />
           </View>
 
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.formBody}
-            keyboardShouldPersistTaps="handled"
-          >
-            {/* 1. 选择 AI 产品 */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>
-                AI 产品 {editingAccount ? '(已绑定下属服务)' : ''}
-              </Text>
-              <View style={styles.rowGap}>
-                {(['gemini', 'chatgpt'] as AIProductId[]).map((pid) => {
-                  const p = PRODUCT_CATALOG[pid];
-                  const active = product === pid;
-                  return (
-                    <Pressable
-                      key={pid}
-                      disabled={Boolean(editingAccount)}
-                      onPress={() => handleSwitchProduct(pid)}
-                      style={[
-                        styles.choiceCard,
-                        active && {
-                          borderColor: p.accent,
-                          backgroundColor: p.accentSoft,
-                        },
-                        editingAccount && !active && { opacity: 0.45 },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.choiceCardTitle,
-                          active && { color: p.accent },
-                        ]}
-                      >
-                        {p.name}
-                      </Text>
-                      <Text style={styles.choiceCardSub}>
-                        {pid === 'gemini'
-                          ? '含反重力/Flow/colab/网页端'
-                          : '含 GPT 租号服务'}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+          <View style={[styles.fieldGroup, { flex: 1 }]}>
+            <Text style={styles.label}>产品类别 *</Text>
+            <DropdownSelect<string>
+              value={isCustomTier ? CUSTOM_TIER_KEY : tier}
+              options={tierDropdownOptions}
+              customTriggerLabel={
+                isCustomTier ? tier || '自定义类别' : undefined
+              }
+              menuTitle={`选择 ${productMeta.name} 产品类别`}
+              minMenuWidth={210}
+              accentColor={productMeta.accent}
+              onChange={(val) => {
+                if (val === CUSTOM_TIER_KEY) {
+                  setIsCustomTier(true);
+                  setTier('');
+                } else {
+                  setIsCustomTier(false);
+                  setTier(val);
+                }
+              }}
+            />
+          </View>
+        </View>
+
+        {isCustomTier && (
+          <TextInput
+            value={tier}
+            onChangeText={setTier}
+            placeholder="输入自定义产品类别名称（如 Enterprise / Team）"
+            placeholderTextColor={THEME.textMuted}
+            style={styles.input}
+          />
+        )}
+
+        {/* 2. AI 产品账号与别名 */}
+        <View style={styles.twoCols}>
+          <View style={[styles.fieldGroup, { flex: 1.35 }]}>
+            <Text style={styles.label}>AI 登录账号 *</Text>
+            <TextInput
+              value={accountEmail}
+              onChangeText={setAccountEmail}
+              placeholder="如 gemini02@gmail.com"
+              placeholderTextColor={THEME.textMuted}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              style={styles.input}
+            />
+          </View>
+          <View style={[styles.fieldGroup, { flex: 1 }]}>
+            <Text style={styles.label}>车队/备注别名</Text>
+            <TextInput
+              value={alias}
+              onChangeText={setAlias}
+              placeholder="如 土区2号车"
+              placeholderTextColor={THEME.textMuted}
+              style={styles.input}
+            />
+          </View>
+        </View>
+
+        {/* 3. 充值平台 + 对应平台账号（带下拉删除与内联删除能力） */}
+        <View style={styles.platformCardBox}>
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>充值扣款平台 *</Text>
+            <DropdownSelect<PaymentPlatform>
+              value={platformType}
+              options={platformTypeOptions}
+              menuTitle="选择充值扣款平台"
+              minMenuWidth={260}
+              accentColor={activePlatformMeta.tint}
+              onChange={handleChangePlatformType}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <View style={styles.priceLabelRow}>
+              <Text style={styles.label}>对应平台账号 *</Text>
+              <View style={styles.platHeaderLinks}>
+                {currentPlatformSummary && (
+                  <Pressable
+                    hitSlop={6}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setInlinePlatDeleteConfirm({
+                        platformType: currentPlatformSummary.platformType,
+                        platformAccount: currentPlatformSummary.platformAccount,
+                        accountCount: currentPlatformSummary.accountCount,
+                      });
+                    }}
+                  >
+                    <Text style={styles.deletePlatLink}>删除此平台号</Text>
+                  </Pressable>
+                )}
+                {platformSummaries.length > 0 && (
+                  <Pressable
+                    hitSlop={6}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setInlinePlatDeleteConfirm(null);
+                      if (platformAccountMode === 'new') {
+                        const fallback =
+                          platformSummaries.find(
+                            (p) => p.platformType === platformType
+                          ) ?? platformSummaries[0];
+                        if (fallback) {
+                          setPlatformType(fallback.platformType);
+                          setPlatformAccount(fallback.platformAccount);
+                          setPlatformAccountMode('existing');
+                        }
+                      } else {
+                        setPlatformAccountMode('new');
+                        setPlatformAccount('');
+                      }
+                    }}
+                  >
+                    <Text style={styles.modeSwitchLink}>
+                      {platformAccountMode === 'new'
+                        ? '选已有账号'
+                        : '+ 新增账号'}
+                    </Text>
+                  </Pressable>
+                )}
               </View>
             </View>
 
-            {/* 2. 账号邮箱与别名 */}
-            <View style={styles.twoCols}>
-              <View style={[styles.fieldGroup, { flex: 1.35 }]}>
-                <Text style={styles.label}>AI 产品账号 *</Text>
+            <DropdownSelect<string>
+              value={currentPlatformCompositeKey}
+              options={platformAccountDropdownOptions}
+              menuTitle="选择平台账号（点右侧垃圾桶可直接删除平台号）"
+              minMenuWidth={308}
+              accentColor={activePlatformMeta.tint}
+              onDeleteOption={(selectedKey) => {
+                const found = platformSummaries.find(
+                  (p) => p.key === selectedKey
+                );
+                if (found) {
+                  setInlinePlatDeleteConfirm({
+                    platformType: found.platformType,
+                    platformAccount: found.platformAccount,
+                    accountCount: found.accountCount,
+                  });
+                }
+              }}
+              onChange={(selectedKey) => {
+                setInlinePlatDeleteConfirm(null);
+                if (selectedKey === NEW_PLATFORM_ACCOUNT_KEY) {
+                  setPlatformAccountMode('new');
+                  setPlatformAccount('');
+                  return;
+                }
+                const found = platformSummaries.find(
+                  (p) => p.key === selectedKey
+                );
+                if (found) {
+                  setPlatformAccountMode('existing');
+                  setPlatformType(found.platformType);
+                  setPlatformAccount(found.platformAccount);
+                  if (!currencyManuallySet && !editingAccount) {
+                    setCurrency(
+                      found.platformType === 'google_play' ? 'BOB' : 'TRY'
+                    );
+                  }
+                }
+              }}
+            />
+
+            {/* 内联确认删除平台账号提示框 */}
+            {inlinePlatDeleteConfirm && (
+              <View style={styles.inlineDeleteBox}>
+                <Text style={styles.inlineDeleteTitle}>
+                  删除「
+                  {
+                    PLATFORM_CATALOG[inlinePlatDeleteConfirm.platformType]
+                      .shortLabel
+                  }{' '}
+                  · {inlinePlatDeleteConfirm.platformAccount}」？
+                </Text>
+                <View style={styles.inlineDeleteActions}>
+                  {inlinePlatDeleteConfirm.accountCount > 0 ? (
+                    <>
+                      <Pressable
+                        onPress={() =>
+                          handleExecuteInlinePlatDelete('delete_accounts')
+                        }
+                        style={styles.inlineDangerBtn}
+                      >
+                        <Text style={styles.inlineDangerBtnText}>
+                          连同 {inlinePlatDeleteConfirm.accountCount} 个AI号全删
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          handleExecuteInlinePlatDelete('unbind_only')
+                        }
+                        style={styles.inlineUnbindBtn}
+                      >
+                        <Text style={styles.inlineUnbindBtnText}>
+                          仅删平台号
+                        </Text>
+                      </Pressable>
+                    </>
+                  ) : (
+                    <Pressable
+                      onPress={() =>
+                        handleExecuteInlinePlatDelete('unbind_only')
+                      }
+                      style={styles.inlineDangerBtn}
+                    >
+                      <Text style={styles.inlineDangerBtnText}>
+                        确认删除平台号
+                      </Text>
+                    </Pressable>
+                  )}
+                  <Pressable
+                    onPress={() => setInlinePlatDeleteConfirm(null)}
+                    style={styles.inlineCancelBtn}
+                  >
+                    <Text style={styles.inlineCancelText}>取消</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
+
+            {currentPlatformCompositeKey === NEW_PLATFORM_ACCOUNT_KEY && (
+              <View style={styles.newPlatInputWrap}>
+                <View
+                  style={[
+                    styles.newPlatTag,
+                    {
+                      backgroundColor: activePlatformMeta.bg,
+                      borderColor: activePlatformMeta.border,
+                    },
+                  ]}
+                >
+                  <Image
+                    source={activePlatformMeta.logo}
+                    style={styles.newPlatLogo}
+                    resizeMode="contain"
+                  />
+                  <Text
+                    style={[
+                      styles.newPlatTagText,
+                      { color: activePlatformMeta.tint },
+                    ]}
+                  >
+                    {activePlatformMeta.shortLabel}
+                  </Text>
+                </View>
                 <TextInput
-                  value={accountEmail}
-                  onChangeText={setAccountEmail}
-                  placeholder="如 gemini02@gmail.com"
+                  value={platformAccount}
+                  onChangeText={setPlatformAccount}
+                  placeholder={activePlatformMeta.accountHint}
                   placeholderTextColor={THEME.textMuted}
                   autoCapitalize="none"
                   keyboardType="email-address"
-                  style={styles.input}
+                  style={styles.newPlatTextInput}
                 />
               </View>
-              <View style={[styles.fieldGroup, { flex: 1 }]}>
-                <Text style={styles.label}>车队/备注别名</Text>
-                <TextInput
-                  value={alias}
-                  onChangeText={setAlias}
-                  placeholder="如 土区2号车"
-                  placeholderTextColor={THEME.textMuted}
-                  style={styles.input}
-                />
-              </View>
-            </View>
+            )}
 
-            {/* 3. 充值平台 + 对应平台账号（支持1个平台账号复用给多个AI账号） */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>
-                充值平台与对应账号（同一平台号可复用于多个 ChatGPT/Gemini）*
-              </Text>
-              <View style={styles.rowGap}>
-                {(['apple_id', 'google_play'] as PaymentPlatform[]).map(
-                  (platId) => {
-                    const pm = PLATFORM_CATALOG[platId];
-                    const active = platformType === platId;
-                    return (
-                      <Pressable
-                        key={platId}
-                        onPress={() => {
-                          triggerSelectionHaptic();
-                          setPlatformType(platId);
-                        }}
-                        style={[
-                          styles.pillChoice,
-                          active && styles.pillChoiceActiveDark,
-                        ]}
-                      >
-                        <Ionicons
-                          name={pm.iconName}
-                          size={14}
-                          color={active ? '#FFFFFF' : pm.tint}
-                        />
-                        <Text
-                          style={[
-                            styles.pillChoiceText,
-                            active && styles.pillChoiceTextLight,
-                          ]}
-                        >
-                          {pm.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  }
-                )}
-              </View>
-
-              <TextInput
-                value={platformAccount}
-                onChangeText={setPlatformAccount}
-                placeholder={PLATFORM_CATALOG[platformType].accountHint}
-                placeholderTextColor={THEME.textMuted}
-                autoCapitalize="none"
-                keyboardType="email-address"
-                style={styles.input}
-              />
-
-              {platformSummaries.length > 0 && (
-                <View style={styles.chipsWrap}>
-                  {platformSummaries.map((item) => {
-                    const selected =
-                      platformType === item.platformType &&
-                      platformAccount.trim().toLowerCase() ===
-                        item.platformAccount.toLowerCase();
-                    return (
-                      <Pressable
-                        key={`${item.platformType}::${item.platformAccount}`}
-                        onPress={() => {
-                          triggerSelectionHaptic();
-                          setPlatformType(item.platformType);
-                          setPlatformAccount(item.platformAccount);
-                        }}
-                        style={[
-                          styles.quickHintChip,
-                          selected && styles.quickHintChipActive,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.quickHintChipText,
-                            selected && { color: '#312E81' },
-                          ]}
-                        >
-                          {PLATFORM_CATALOG[item.platformType].shortLabel}:{' '}
-                          {item.platformAccount} (已供{item.accountCount}号)
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+            {currentPlatformCompositeKey === NEW_PLATFORM_ACCOUNT_KEY &&
+              sameEmailOnOtherPlatform && (
+                <View style={styles.crossPlatHint}>
+                  <Ionicons
+                    name="information-circle"
+                    size={14}
+                    color="#0369A1"
+                  />
+                  <Text style={styles.crossPlatHintText}>
+                    该邮箱已在{' '}
+                    {
+                      PLATFORM_CATALOG[sameEmailOnOtherPlatform.platformType]
+                        .shortLabel
+                    }{' '}
+                    存在，保存后将作为独立的「{activePlatformMeta.shortLabel}
+                    」平台账号区分管理
+                  </Text>
                 </View>
               )}
-            </View>
+          </View>
 
-            {/* 4. 订阅途径：自动提示该平台账号下哪些途径已绑、哪些空闲 */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>
-                订阅途径{' '}
-                {product === 'chatgpt'
-                  ? '(ChatGPT 固定途径)'
-                  : '(同一平台号可通过不同途径维护多个 Gemini)'}
+          {/* 4. 订阅途径 */}
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>
+              订阅途径{' '}
+              {product === 'gemini'
+                ? '(8 大官方途径下拉选择)'
+                : '(ChatGPT 官方途径)'}{' '}
+              *
+            </Text>
+            <DropdownSelect<SubscriptionChannel>
+              value={channel}
+              options={channelDropdownOptions}
+              menuTitle={
+                product === 'gemini'
+                  ? '选择 Gemini 订阅途径（共 8 个）'
+                  : '选择 ChatGPT 订阅途径'
+              }
+              minMenuWidth={290}
+              accentColor={productMeta.accent}
+              onChange={(nextCh) => setChannel(nextCh)}
+            />
+          </View>
+        </View>
+
+        {/* 5. 订阅价格与币种（支持悬浮默认值：不填按默认保存，点入直接重写无需退格） */}
+        <View style={styles.fieldGroup}>
+          <View style={styles.priceLabelRow}>
+            <Text style={styles.label}>账号充值价格与币种 *</Text>
+            {showRmbPreview && effectiveNumericPrice !== undefined && (
+              <Text style={styles.rmbPreviewText}>
+                {priceText.trim() === '' ? '默认折合人民币 ' : '折合人民币 '}
+                {formatMoney(effectiveNumericPrice, currency, {
+                  ...currencySettings,
+                  displayInCNY: true,
+                })}
               </Text>
-              <View style={styles.chipsWrap}>
-                {productMeta.channels.map((ch) => {
-                  const active = channel === ch;
-                  const usedCount =
-                    boundCountByChannel[`${product}::${ch}`] ?? 0;
-                  return (
-                    <Pressable
-                      key={ch}
-                      onPress={() => {
-                        triggerSelectionHaptic();
-                        setChannel(ch);
-                      }}
-                      style={[
-                        styles.chip,
-                        active && {
-                          backgroundColor: productMeta.accent,
-                          borderColor: productMeta.accent,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && { color: '#FFFFFF' },
-                        ]}
-                      >
-                        {ch}
-                        {usedCount > 0 ? ` · 已绑${usedCount}` : ''}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            {/* 5. 产品类别 */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>产品类别（点选预设或自由输入）*</Text>
-              <View style={styles.chipsWrap}>
-                {productMeta.presetTiers.map((preset) => {
-                  const active = tier === preset;
-                  return (
-                    <Pressable
-                      key={preset}
-                      onPress={() => {
-                        triggerSelectionHaptic();
-                        setTier(preset);
-                      }}
-                      style={[
-                        styles.chip,
-                        active && {
-                          backgroundColor: '#0F172A',
-                          borderColor: '#0F172A',
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && { color: '#FFFFFF' },
-                        ]}
-                      >
-                        {preset}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-              <TextInput
-                value={tier}
-                onChangeText={setTier}
-                placeholder="也可自定义输入类别，例如 Pro 10x / Team"
-                placeholderTextColor={THEME.textMuted}
-                style={styles.input}
-              />
-            </View>
-
-            {/* 6. 订阅价格与币种（含土耳其币 TRY、玻利维亚币 BOB） */}
-            <View style={styles.fieldGroup}>
-              <View style={styles.priceLabelRow}>
-                <Text style={styles.label}>账号充值价格与币种 *</Text>
-                {showRmbPreview && (
-                  <Text style={styles.rmbPreviewText}>
-                    折合人民币{' '}
-                    {formatMoney(parsedPrice, currency, {
-                      ...currencySettings,
-                      displayInCNY: true,
-                    })}
-                  </Text>
-                )}
-              </View>
-              <TextInput
-                value={priceText}
-                onChangeText={setPriceText}
-                keyboardType="decimal-pad"
-                placeholder="例如 719.99 或 138"
-                placeholderTextColor={THEME.textMuted}
-                style={styles.input}
-              />
-              <View style={styles.chipsWrap}>
-                {ACCOUNT_CURRENCY_OPTIONS.map((code) => {
-                  const active = currency === code;
-                  const meta = CURRENCY_CATALOG[code];
-                  return (
-                    <Pressable
-                      key={code}
-                      onPress={() => {
-                        triggerSelectionHaptic();
-                        setCurrency(code);
-                      }}
-                      style={[
-                        styles.chip,
-                        active && styles.pillChoiceActiveDark,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          active && { color: '#FFFFFF' },
-                        ]}
-                      >
-                        {meta.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            {/* 7. 账号续费日期 */}
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>账号续费时间 (YYYY-MM-DD) *</Text>
-              <TextInput
-                value={renewalDate}
-                onChangeText={setRenewalDate}
-                placeholder="2026-12-27"
-                placeholderTextColor={THEME.textMuted}
-                style={styles.input}
-              />
-              <View style={styles.chipsWrap}>
-                {[
-                  {
-                    label: '今天+7天',
-                    fn: () => addDaysToDateString(toDateString(new Date()), 7),
-                  },
-                  {
-                    label: '顺延+1月',
-                    fn: () => addMonthsToDateString(renewalDate, 1),
-                  },
-                  {
-                    label: '顺延+3月',
-                    fn: () => addMonthsToDateString(renewalDate, 3),
-                  },
-                  {
-                    label: '顺延+1年',
-                    fn: () => addMonthsToDateString(renewalDate, 12),
-                  },
-                ].map((q) => (
-                  <Pressable
-                    key={q.label}
-                    onPress={() => {
-                      triggerSelectionHaptic();
-                      setRenewalDate(q.fn());
-                    }}
-                    style={styles.quickDateBtn}
-                  >
-                    <Text style={styles.quickDateText}>{q.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </View>
-
-            {/* 8. Gemini 服务规格配置 */}
-            {product === 'gemini' && (
-              <View style={styles.geminiServiceCard}>
-                <Text style={styles.geminiServiceCardTitle}>
-                  Gemini 服务规格配置
-                </Text>
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.subLabel}>反重力家庭组（车位设置）</Text>
-                  <View style={styles.chipsWrap}>
-                    {CAR_SIZE_OPTIONS.map((opt) => {
-                      const active = carSize === opt.value;
-                      return (
-                        <Pressable
-                          key={opt.value}
-                          onPress={() => {
-                            triggerSelectionHaptic();
-                            setCarSize(opt.value);
-                          }}
-                          style={[
-                            styles.chip,
-                            active && {
-                              backgroundColor: '#6D28D9',
-                              borderColor: '#6D28D9',
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.chipText,
-                              active && { color: '#FFFFFF' },
-                            ]}
-                          >
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.subLabel}>Flow 服务选项</Text>
-                  <View style={styles.chipsWrap}>
-                    {FLOW_MODE_OPTIONS.map((opt) => {
-                      const active = flowMode === opt.value;
-                      return (
-                        <Pressable
-                          key={opt.value}
-                          onPress={() => {
-                            triggerSelectionHaptic();
-                            setFlowMode(opt.value);
-                          }}
-                          style={[
-                            styles.chip,
-                            active && {
-                              backgroundColor: '#2563EB',
-                              borderColor: '#2563EB',
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.chipText,
-                              active && { color: '#FFFFFF' },
-                            ]}
-                          >
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-              </View>
             )}
+          </View>
 
-            {errorMsg ? (
-              <Text style={styles.errorBanner}>{errorMsg}</Text>
-            ) : null}
+          <View style={styles.twoCols}>
+            <View style={{ flex: 1.15 }}>
+              <View style={styles.priceInputWrap}>
+                <TextInput
+                  value={priceText}
+                  onChangeText={setPriceText}
+                  keyboardType="decimal-pad"
+                  placeholder={
+                    floatingDefaultPrice !== undefined
+                      ? `${floatingDefaultPrice}`
+                      : '请输入金额'
+                  }
+                  placeholderTextColor={
+                    floatingDefaultPrice !== undefined ? '#64748B' : THEME.textMuted
+                  }
+                  style={styles.priceInputInner}
+                />
+                {priceText.trim() === '' &&
+                floatingDefaultPrice !== undefined ? (
+                  <View pointerEvents="none" style={styles.floatingDefaultPill}>
+                    <Text style={styles.floatingDefaultText}>默认</Text>
+                  </View>
+                ) : priceText.trim() !== '' ? (
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => setPriceText('')}
+                    style={styles.clearPriceBtn}
+                  >
+                    <Ionicons
+                      name="close-circle"
+                      size={16}
+                      color={THEME.textMuted}
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+            <View style={{ flex: 1 }}>
+              <DropdownSelect<CurrencyCode>
+                value={currency}
+                options={currencyDropdownOptions}
+                menuTitle="选择充值结算币种"
+                minMenuWidth={210}
+                accentColor={productMeta.accent}
+                onChange={(nextCurr) => {
+                  setCurrencyManuallySet(true);
+                  setCurrency(nextCurr);
+                }}
+              />
+            </View>
+          </View>
+          {floatingDefaultPrice !== undefined && priceText.trim() === '' && (
+            <Text style={styles.floatingHintText}>
+              已匹配预设金额 {CURRENCY_CATALOG[currency].symbol}
+              {floatingDefaultPrice}，不填直接保存即生效；点击输入框可直接输入其他金额
+            </Text>
+          )}
+        </View>
 
-            <Pressable
-              onPress={handleSave}
+        {/* 6. 账号续费时间 */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.label}>
+            账号续费时间（点击展开日历或左右微调）*
+          </Text>
+          <DatePickerField
+            value={renewalDate}
+            onChange={setRenewalDate}
+            accentColor={productMeta.accent}
+          />
+        </View>
+
+        {/* 7. Gemini 服务规格配置 */}
+        {product === 'gemini' && (
+          <View style={styles.geminiServiceCard}>
+            <View style={styles.geminiCardHeader}>
+              <Ionicons
+                name="settings-outline"
+                size={14}
+                color={productMeta.accent}
+              />
+              <Text style={styles.geminiServiceCardTitle}>
+                Gemini 服务规格默认设置
+              </Text>
+            </View>
+
+            <View style={styles.twoCols}>
+              <View style={[styles.fieldGroup, { flex: 1 }]}>
+                <Text style={styles.subLabel}>反重力家庭组容量</Text>
+                <DropdownSelect<CarSize>
+                  value={carSize}
+                  options={carSizeOptions}
+                  menuTitle="选择反重力家庭组车位"
+                  minMenuWidth={170}
+                  accentColor="#6D28D9"
+                  onChange={setCarSize}
+                />
+              </View>
+
+              <View style={[styles.fieldGroup, { flex: 1 }]}>
+                <Text style={styles.subLabel}>Flow 默认交付方式</Text>
+                <DropdownSelect<FlowAccessMode>
+                  value={flowMode}
+                  options={flowModeOptions}
+                  menuTitle="选择 Flow 默认交付方式"
+                  minMenuWidth={180}
+                  accentColor="#2563EB"
+                  onChange={setFlowMode}
+                />
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* 新建账号默认同步生成当期「使用中」成本账单 */}
+        {!editingAccount && (
+          <View style={styles.ledgerToggleRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.ledgerToggleTitle}>
+                同步记入本期开号成本（状态：使用中）
+              </Text>
+              <Text style={styles.ledgerToggleSub}>
+                记账日：{inferInitialCycleStartDate({ expiryDate: renewalDate })}（由到期日自动推算；后续点顺延+1月自动结转）
+              </Text>
+            </View>
+            <Switch
+              value={recordInitialExpense}
+              onValueChange={setRecordInitialExpense}
+            />
+          </View>
+        )}
+
+        {errorMsg ? <Text style={styles.errorBanner}>{errorMsg}</Text> : null}
+
+        <Pressable
+          onPress={handleSave}
+          style={[
+            styles.primarySaveBtn,
+            { backgroundColor: productMeta.accent },
+          ]}
+        >
+          <Ionicons name="checkmark-circle-outline" size={18} color="#FFFFFF" />
+          <Text style={styles.primarySaveText}>
+            {editingAccount ? '保存账号设置' : '创建账号并生成服务槽位'}
+          </Text>
+        </Pressable>
+
+        {editingAccount && (
+          <Pressable
+            onPress={async () => {
+              triggerSelectionHaptic();
+              if (!confirmDelete) {
+                setConfirmDelete(true);
+                return;
+              }
+              await deleteAccount(editingAccount.id);
+              onClose();
+            }}
+            style={[
+              styles.deleteBtn,
+              confirmDelete && styles.deleteBtnConfirm,
+            ]}
+          >
+            <Ionicons
+              name="trash-outline"
+              size={15}
+              color={confirmDelete ? '#FFFFFF' : THEME.danger}
+            />
+            <Text
               style={[
-                styles.primarySaveBtn,
-                { backgroundColor: productMeta.accent },
+                styles.deleteBtnText,
+                confirmDelete && { color: '#FFFFFF' },
               ]}
             >
-              <Text style={styles.primarySaveText}>
-                {editingAccount ? '保存账号设置' : '创建账号并生成服务槽位'}
-              </Text>
-            </Pressable>
-
-            {editingAccount && (
-              <Pressable
-                onPress={async () => {
-                  triggerSelectionHaptic();
-                  if (!confirmDelete) {
-                    setConfirmDelete(true);
-                    return;
-                  }
-                  await deleteAccount(editingAccount.id);
-                  onClose();
-                }}
-                style={[
-                  styles.deleteBtn,
-                  confirmDelete && styles.deleteBtnConfirm,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.deleteBtnText,
-                    confirmDelete && { color: '#FFFFFF' },
-                  ]}
-                >
-                  {confirmDelete
-                    ? '再次点击确认删除该账号及下属客户'
-                    : '删除此 AI 账号'}
-                </Text>
-              </Pressable>
-            )}
-          </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+              {confirmDelete
+                ? '再次点击确认删除该账号及下属客户'
+                : '删除此 AI 账号'}
+            </Text>
+          </Pressable>
+        )}
+      </ScrollView>
+    </SwipeableBottomSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-  },
-  sheet: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    maxHeight: '91%',
-    paddingHorizontal: 18,
-    paddingBottom: Platform.OS === 'ios' ? 30 : 20,
-  },
-  handle: {
-    width: 38,
-    height: 4.5,
-    borderRadius: 3,
-    backgroundColor: '#CBD5E1',
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 10,
-  },
   sheetHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -752,6 +1146,16 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
   },
+  sheetTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerLogo: {
+    width: 22,
+    height: 22,
+    borderRadius: 5,
+  },
   sheetTitle: {
     fontSize: 17,
     fontWeight: '800',
@@ -759,7 +1163,7 @@ const styles = StyleSheet.create({
   },
   formBody: {
     paddingVertical: 14,
-    gap: 14,
+    gap: 13,
   },
   fieldGroup: {
     gap: 6,
@@ -772,6 +1176,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  platHeaderLinks: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  deletePlatLink: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: THEME.danger,
+  },
+  modeSwitchLink: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#4F46E5',
   },
   rmbPreviewText: {
     fontSize: 12,
@@ -779,12 +1199,12 @@ const styles = StyleSheet.create({
     color: '#4F46E5',
   },
   label: {
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '700',
     color: THEME.textSecondary,
   },
   subLabel: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
     color: THEME.textSecondary,
   },
@@ -795,100 +1215,160 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     paddingHorizontal: 12,
     paddingVertical: 9.5,
-    fontSize: 14,
+    minHeight: 42,
+    fontSize: 13.5,
     color: THEME.textPrimary,
   },
-  rowGap: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  choiceCard: {
-    flex: 1,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: '#E2E8F0',
-    padding: 10,
-    backgroundColor: '#F8FAFC',
-    gap: 2,
-  },
-  choiceCardTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: THEME.textPrimary,
-  },
-  choiceCardSub: {
-    fontSize: 11,
-    color: THEME.textMuted,
-  },
-  pillChoice: {
-    flex: 1,
+  priceInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 9,
-    borderRadius: 11,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    backgroundColor: '#F8FAFC',
+    borderRadius: 11,
+    paddingLeft: 12,
+    paddingRight: 8,
+    minHeight: 42,
   },
-  pillChoiceActiveDark: {
-    backgroundColor: '#0F172A',
-    borderColor: '#0F172A',
-  },
-  pillChoiceText: {
-    fontSize: 12.5,
-    fontWeight: '700',
+  priceInputInner: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
     color: THEME.textPrimary,
+    paddingVertical: 9,
   },
-  pillChoiceTextLight: {
-    color: '#FFFFFF',
+  floatingDefaultPill: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 6.5,
+    paddingVertical: 2.5,
+    borderRadius: 6,
   },
-  chipsWrap: {
+  floatingDefaultText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  clearPriceBtn: {
+    padding: 2,
+  },
+  floatingHintText: {
+    fontSize: 11,
+    color: THEME.textMuted,
+    lineHeight: 15,
+  },
+  platformCardBox: {
+    backgroundColor: '#FAFBFD',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 11,
+  },
+  inlineDeleteBox: {
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    borderRadius: 11,
+    padding: 10,
+    gap: 8,
+  },
+  inlineDeleteTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#9F1239',
+  },
+  inlineDeleteActions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 7,
   },
-  chip: {
-    paddingHorizontal: 11,
-    paddingVertical: 6.5,
-    borderRadius: 999,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  chipText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: THEME.textSecondary,
-  },
-  quickHintChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 4.5,
-    borderRadius: 8,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  quickHintChipActive: {
-    backgroundColor: '#E0E7FF',
-    borderColor: '#A5B4FC',
-  },
-  quickHintChipText: {
-    fontSize: 11,
-    color: THEME.textSecondary,
-    fontWeight: '600',
-  },
-  quickDateBtn: {
+  inlineDangerBtn: {
+    backgroundColor: THEME.danger,
     paddingHorizontal: 10,
-    paddingVertical: 5.5,
+    paddingVertical: 6.5,
     borderRadius: 8,
-    backgroundColor: '#EEF2FF',
   },
-  quickDateText: {
+  inlineDangerBtnText: {
+    color: '#FFFFFF',
     fontSize: 11.5,
     fontWeight: '700',
-    color: '#4F46E5',
+  },
+  inlineUnbindBtn: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FDA4AF',
+    paddingHorizontal: 10,
+    paddingVertical: 6.5,
+    borderRadius: 8,
+  },
+  inlineUnbindBtnText: {
+    color: '#9F1239',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  inlineCancelBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 6.5,
+  },
+  inlineCancelText: {
+    color: THEME.textSecondary,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  newPlatInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 11,
+    paddingLeft: 8,
+    paddingRight: 11,
+    paddingVertical: 5,
+    marginTop: 2,
+  },
+  newPlatTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    paddingHorizontal: 7.5,
+    paddingVertical: 4.5,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  newPlatLogo: {
+    width: 14,
+    height: 14,
+    borderRadius: 3,
+  },
+  newPlatTagText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  newPlatTextInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: THEME.textPrimary,
+    paddingVertical: 5,
+  },
+  crossPlatHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 6.5,
+  },
+  crossPlatHintText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#0369A1',
+    lineHeight: 15.5,
   },
   geminiServiceCard: {
     backgroundColor: '#FAFBFD',
@@ -898,10 +1378,36 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
     gap: 10,
   },
+  geminiCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
   geminiServiceCardTitle: {
     fontSize: 12.5,
     fontWeight: '800',
     color: THEME.textPrimary,
+  },
+  ledgerToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  ledgerToggleTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: THEME.textPrimary,
+  },
+  ledgerToggleSub: {
+    fontSize: 11,
+    color: THEME.textMuted,
+    marginTop: 1.5,
   },
   errorBanner: {
     color: THEME.danger,
@@ -913,10 +1419,13 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   primarySaveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     borderRadius: 13,
     paddingVertical: 13,
-    alignItems: 'center',
-    marginTop: 4,
+    marginTop: 2,
   },
   primarySaveText: {
     color: '#FFFFFF',
@@ -924,9 +1433,12 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   deleteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
     borderRadius: 12,
     paddingVertical: 11,
-    alignItems: 'center',
     backgroundColor: THEME.dangerSoft,
   },
   deleteBtnConfirm: {

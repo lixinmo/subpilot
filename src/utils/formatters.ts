@@ -8,6 +8,8 @@ import {
   AIAccount,
   CurrencyCode,
   CurrencySettings,
+  CustomerSubscription,
+  ServiceType,
 } from '../types/models';
 
 export type RenewalUrgency = 'overdue' | 'soon' | 'upcoming' | 'safe';
@@ -40,7 +42,7 @@ export function parseDateString(dateStr: string): Date {
 }
 
 export function isValidDateString(dateStr: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return false;
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return false;
   const parsed = parseDateString(dateStr);
   return toDateString(parsed) === dateStr.trim();
 }
@@ -54,11 +56,9 @@ export function addDaysToDateString(baseDateStr: string, days: number): string {
 }
 
 export function addMonthsToDateString(baseDateStr: string, months: number): string {
-  const todayStr = toDateString(new Date());
-  const effectiveStr =
-    isValidDateString(baseDateStr) && baseDateStr >= todayStr
-      ? baseDateStr
-      : todayStr;
+  const effectiveStr = isValidDateString(baseDateStr)
+    ? baseDateStr.trim()
+    : toDateString(new Date());
   const d = parseDateString(effectiveStr);
   const targetDay = d.getDate();
   d.setMonth(d.getMonth() + months);
@@ -66,6 +66,121 @@ export function addMonthsToDateString(baseDateStr: string, months: number): stri
     d.setDate(0);
   }
   return toDateString(d);
+}
+
+export function shiftMonthsFromDateString(
+  baseDateStr: string,
+  deltaMonths: number
+): string {
+  const d = isValidDateString(baseDateStr)
+    ? parseDateString(baseDateStr)
+    : parseDateString(toDateString(new Date()));
+  const targetDay = d.getDate();
+  d.setMonth(d.getMonth() + deltaMonths);
+  if (d.getDate() !== targetDay) {
+    d.setDate(0);
+  }
+  return toDateString(d);
+}
+
+export function diffDaysBetweenDates(
+  startDateStr: string,
+  endDateStr: string
+): number {
+  const s = parseDateString(startDateStr);
+  const e = parseDateString(endDateStr);
+  return Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * colab 与 flow 并非按客户订阅时间到期，而是跟随 AI 账号订阅时间到期
+ */
+export function isAccountBoundService(serviceType: ServiceType): boolean {
+  return serviceType === 'colab' || serviceType === 'flow';
+}
+
+export function getEffectiveCustomerRenewalDate(
+  customer: CustomerSubscription,
+  serviceType: ServiceType,
+  accountRenewalDate: string
+): string {
+  return isAccountBoundService(serviceType)
+    ? accountRenewalDate
+    : customer.renewalDate;
+}
+
+/**
+ * 计算客户已用时间（仅当填写了 startDate 时返回，未填返回 null 不显示）
+ */
+export function getCustomerUsedTimeInfo(
+  startDate?: string
+): { daysUsed: number; label: string } | null {
+  if (!startDate || !isValidDateString(startDate)) return null;
+  const todayStr = toDateString(new Date());
+  const diff = diffDaysBetweenDates(startDate, todayStr);
+  if (diff < 0) {
+    return {
+      daysUsed: 0,
+      label: `${startDate} 起算`,
+    };
+  }
+  return {
+    daysUsed: diff,
+    label: `已用 ${diff} 天`,
+  };
+}
+
+/**
+ * 提前下车应退金额与结算净收入计算
+ */
+export function calculateEarlyOffboardRefund(params: {
+  price: number;
+  offboardDate: string;
+  expiryDate: string;
+  startDate?: string;
+}): {
+  remainingDays: number;
+  cycleDays: number;
+  suggestedRefund: number;
+  netIncome: number;
+} {
+  const safePrice = Number.isFinite(params.price) && params.price > 0 ? params.price : 0;
+  const remainingDays = Math.max(
+    0,
+    diffDaysBetweenDates(params.offboardDate, params.expiryDate)
+  );
+
+  let cycleDays = 30;
+  if (params.startDate && isValidDateString(params.startDate)) {
+    const customSpan = diffDaysBetweenDates(params.startDate, params.expiryDate);
+    if (customSpan > 0 && customSpan <= 45) {
+      cycleDays = customSpan;
+    } else {
+      const prevCycleStart = shiftMonthsFromDateString(params.expiryDate, -1);
+      cycleDays = Math.max(
+        1,
+        diffDaysBetweenDates(prevCycleStart, params.expiryDate)
+      );
+    }
+  } else if (isValidDateString(params.expiryDate)) {
+    const prevCycleStart = shiftMonthsFromDateString(params.expiryDate, -1);
+    cycleDays = Math.max(
+      1,
+      diffDaysBetweenDates(prevCycleStart, params.expiryDate)
+    );
+  }
+
+  const ratio =
+    remainingDays <= 0 ? 0 : Math.min(1, remainingDays / Math.max(1, cycleDays));
+  const suggestedRefund = Number((safePrice * ratio).toFixed(2));
+  const netIncome = Number(Math.max(0, safePrice - suggestedRefund).toFixed(2));
+
+  return {
+    remainingDays,
+    cycleDays,
+    suggestedRefund,
+    netIncome,
+  };
 }
 
 export function getRenewalStatus(dateStr: string): RenewalStatus {
@@ -106,7 +221,7 @@ export function getRenewalStatus(dateStr: string): RenewalStatus {
     return {
       daysLeft,
       urgency: 'soon',
-      label: `剩 ${daysLeft} 天续费`,
+      label: `剩 ${daysLeft} 天`,
       shortLabel: `剩${daysLeft}天`,
       textColor: THEME.warning,
       bgColor: THEME.warningSoft,
@@ -119,8 +234,8 @@ export function getRenewalStatus(dateStr: string): RenewalStatus {
     return {
       daysLeft,
       urgency: 'upcoming',
-      label: `${daysLeft} 天后到期`,
-      shortLabel: `${daysLeft}天后`,
+      label: `剩 ${daysLeft} 天`,
+      shortLabel: `剩${daysLeft}天`,
       textColor: '#0284C7',
       bgColor: '#F0F9FF',
       borderColor: '#BAE6FD',
@@ -131,8 +246,8 @@ export function getRenewalStatus(dateStr: string): RenewalStatus {
   return {
     daysLeft,
     urgency: 'safe',
-    label: `${daysLeft} 天后到期`,
-    shortLabel: `${daysLeft}天后`,
+    label: `剩 ${daysLeft} 天`,
+    shortLabel: `剩${daysLeft}天`,
     textColor: THEME.success,
     bgColor: THEME.successSoft,
     borderColor: '#A7F3D0',
@@ -140,9 +255,25 @@ export function getRenewalStatus(dateStr: string): RenewalStatus {
   };
 }
 
-function cleanNumber(num: number, maxDecimals = 2): string {
+export function cleanNumber(num: number, maxDecimals = 2): string {
+  if (!Number.isFinite(num)) return '0';
   if (Number.isInteger(num)) return `${num}`;
   return num.toFixed(maxDecimals).replace(/\.?0+$/, '');
+}
+
+export function convertToCNY(
+  amount: number,
+  currency: CurrencyCode,
+  settings?: CurrencySettings
+): number {
+  if (!Number.isFinite(amount)) return 0;
+  const safeCurrency = CURRENCY_CATALOG[currency] ? currency : 'CNY';
+  if (safeCurrency === 'CNY') return amount;
+  const rate =
+    settings?.ratesToCNY[safeCurrency] ??
+    DEFAULT_RATES_TO_CNY[safeCurrency] ??
+    1;
+  return amount * rate;
 }
 
 /**
@@ -155,11 +286,7 @@ export function formatMoney(
 ): string {
   const safeCurrency = CURRENCY_CATALOG[currency] ? currency : 'CNY';
   if (settings?.displayInCNY && safeCurrency !== 'CNY') {
-    const rate =
-      settings.ratesToCNY[safeCurrency] ??
-      DEFAULT_RATES_TO_CNY[safeCurrency] ??
-      1;
-    const cnyVal = amount * rate;
+    const cnyVal = convertToCNY(amount, safeCurrency, settings);
     return `≈¥${cleanNumber(cnyVal, 1)}`;
   }
   const meta = CURRENCY_CATALOG[safeCurrency];
@@ -186,11 +313,7 @@ export function formatMultiCurrencyTotals(
       }
       const code = CURRENCY_CATALOG[item.currency] ? item.currency : 'CNY';
       if (code !== 'CNY') hasForeign = true;
-      const rate =
-        code === 'CNY'
-          ? 1
-          : settings.ratesToCNY[code] ?? DEFAULT_RATES_TO_CNY[code] ?? 1;
-      totalCNY += item.price * rate;
+      totalCNY += convertToCNY(item.price, code, settings);
     }
     return `${hasForeign ? '≈¥' : '¥'}${cleanNumber(totalCNY, 1)}`;
   }
@@ -209,6 +332,23 @@ export function formatMultiCurrencyTotals(
     .filter((code) => (map[code] ?? 0) > 0)
     .map((code) => formatMoney(map[code] ?? 0, code));
   return parts.length > 0 ? parts.join(' + ') : '¥0';
+}
+
+export function sumItemsInCNY(
+  items: { price: number; currency: CurrencyCode }[],
+  settings?: CurrencySettings
+): { totalCNY: number; hasForeign: boolean } {
+  let totalCNY = 0;
+  let hasForeign = false;
+  for (const item of items) {
+    if (!item || typeof item.price !== 'number' || Number.isNaN(item.price)) {
+      continue;
+    }
+    const code = CURRENCY_CATALOG[item.currency] ? item.currency : 'CNY';
+    if (code !== 'CNY') hasForeign = true;
+    totalCNY += convertToCNY(item.price, code, settings);
+  }
+  return { totalCNY, hasForeign };
 }
 
 export function createDefaultServicesForProduct(
@@ -248,6 +388,88 @@ export function createDefaultServicesForProduct(
       customers: [],
     },
   ];
+}
+
+/**
+ * 推导新增客户/账号首笔「当期已付」账单的默认记账日期：
+ * 优先取订阅起算日 startDate；未填则取「到期日往前推 1 个月」（如今天新开到期为下月今日，往回推1月即为今天；填 10-10 补老客则首笔自动落在 09-10）
+ */
+export function inferInitialCycleStartDate(params: {
+  startDate?: string;
+  expiryDate: string;
+  isAccountBound?: boolean;
+}): string {
+  const todayStr = toDateString(new Date());
+  if (params.startDate && isValidDateString(params.startDate)) {
+    return params.startDate.trim();
+  }
+  if (params.isAccountBound) {
+    // colab / flow 未填客户订阅日时：若账号已逾期则取账号到期前1月，否则取今天
+    if (isValidDateString(params.expiryDate) && params.expiryDate < todayStr) {
+      return shiftMonthsFromDateString(params.expiryDate, -1);
+    }
+    return todayStr;
+  }
+  if (isValidDateString(params.expiryDate)) {
+    return shiftMonthsFromDateString(params.expiryDate, -1);
+  }
+  return todayStr;
+}
+
+export interface GeneratedBillingPeriod {
+  billDate: string;
+  periodEndDate: string;
+  isCurrentPeriod: boolean;
+}
+
+/**
+ * 根据用户确认的「首次订阅日」与「当前到期日」，自动推算从首期到当前期的完整账单序列：
+ * - 若首次订阅日就是当前期起算日（默认情况），仅生成 1 期（当前期）
+ * - 若首次订阅日更早（例如 09-10 首次订阅、当前到期 12-10），自动生成 09-10、10-10（已完结）与 11-10（服务中）共 3 期
+ */
+export function buildBillingPeriodsFromFirstStart(
+  firstStartDate: string,
+  currentExpiryDate: string
+): GeneratedBillingPeriod[] {
+  const safeStart = isValidDateString(firstStartDate)
+    ? firstStartDate.trim()
+    : inferInitialCycleStartDate({ expiryDate: currentExpiryDate });
+  const safeExpiry = isValidDateString(currentExpiryDate)
+    ? currentExpiryDate.trim()
+    : addMonthsToDateString(safeStart, 1);
+
+  const periods: GeneratedBillingPeriod[] = [];
+  let cursor = safeStart;
+
+  for (let guard = 0; guard < 48; guard += 1) {
+    const nextCursor = addMonthsToDateString(cursor, 1);
+    const remainingAfterNext = diffDaysBetweenDates(nextCursor, safeExpiry);
+    if (remainingAfterNext >= 15) {
+      periods.push({
+        billDate: cursor,
+        periodEndDate: nextCursor,
+        isCurrentPeriod: false,
+      });
+      cursor = nextCursor;
+    } else {
+      periods.push({
+        billDate: cursor,
+        periodEndDate: safeExpiry,
+        isCurrentPeriod: true,
+      });
+      break;
+    }
+  }
+
+  if (periods.length === 0) {
+    periods.push({
+      billDate: safeStart,
+      periodEndDate: safeExpiry,
+      isCurrentPeriod: true,
+    });
+  }
+
+  return periods;
 }
 
 export function countAccountCustomers(account: AIAccount): number {

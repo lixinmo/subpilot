@@ -2,7 +2,16 @@ export type AIProductId = 'gemini' | 'chatgpt';
 
 export type PaymentPlatform = 'apple_id' | 'google_play';
 
-export type GeminiChannel = 'Google' | 'Gemini' | 'Google One' | 'notebook';
+export type GeminiChannel =
+  | 'Gemini Notebook'
+  | 'Gmail'
+  | 'Google Calendar'
+  | 'Google Drive'
+  | 'Google Gemini'
+  | 'Google'
+  | 'Google One'
+  | 'Google Photos';
+
 export type ChatGPTChannel = 'ChatGPT';
 export type SubscriptionChannel = GeminiChannel | ChatGPTChannel;
 
@@ -33,25 +42,74 @@ export interface CurrencySettings {
   displayInCNY: boolean;
   /** 1 单位对应币种折合人民币汇率 */
   ratesToCNY: Record<CurrencyCode, number>;
+  /** 是否在自动刷新公开汇率时按实际充值渠道修正（土区礼品卡损耗 + 玻区卡组织官方汇率） */
+  usePracticalChannelRate?: boolean;
+  /** 最近一次刷新公开汇率的时间 ISO 字符串 */
+  lastUpdatedAt?: string;
+  /** 汇率来源说明 */
+  rateSource?: string;
+  /** 汇率默认配置版本号（用于无损升级旧版裸汇默认值） */
+  rateSchemaVersion?: number;
+}
+
+/**
+ * 客户身份五要素（全部非必填；微信号、手机号、任一谷歌号相同即判定为同一客户）
+ */
+export interface CustomerIdentityFields {
+  /** 微信昵称（非必填） */
+  wechatNickname?: string;
+  /** 微信号（非必填，强绑定归并键） */
+  wechatId?: string;
+  /** 手机号（非必填，强绑定归并键） */
+  phone?: string;
+  /** 备注（非必填，单次服务记录选填） */
+  note?: string;
+  /** 谷歌号（可多个，任一谷歌号一致即判定为同一人，非必填，强绑定归并键） */
+  googleEmails?: string[];
+}
+
+/**
+ * 客户档案主记录（用于维系客户完整资料；同一客户可保存多条备注与多个谷歌号供服务处拉取选填）
+ */
+export interface CustomerArchiveRecord {
+  id: string;
+  /** 微信昵称（单值，选填） */
+  wechatNickname?: string;
+  /** 微信号（单值，强绑定归并键，选填） */
+  wechatId?: string;
+  /** 手机号（单值，强绑定归并键，选填） */
+  phone?: string;
+  /** 客户备注列表（同一人可有多条备注） */
+  notes: string[];
+  /** 谷歌号列表（同一人可有多个谷歌号，任一号一致即识别为同一人） */
+  googleEmails: string[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 /**
  * 单个服务下的客户或客户群记录
  */
-export interface CustomerSubscription {
+export interface CustomerSubscription extends CustomerIdentityFields {
   id: string;
-  /** 客户昵称或客户群名称 */
+  /** 关联的客户档案 ID（选填，强绑定匹配同样生效） */
+  archiveId?: string;
+  /** 兼容展示名称（自动取微信昵称或首个非空标识） */
   name: string;
-  /** 轻量备注（如微信号、席位备注等，选填） */
-  note?: string;
-  /** 续费到期日 YYYY-MM-DD */
+  /** 续费到期日 YYYY-MM-DD（注：colab 与 flow 实际按所属 AI 账号订阅时间到期） */
   renewalDate: string;
+  /** 客户订阅/上车日期 YYYY-MM-DD（选填；colab、flow 填写后显示用户已用时间，没填不显示） */
+  startDate?: string;
   /** 客户续费价格 */
   price: number;
   /** 收款币种（默认人民币 CNY） */
   currency: CurrencyCode;
   /** 若所属服务为 Flow，可记录该客户是 登号 还是 拉家庭组 */
   flowMode?: FlowAccessMode;
+  /** 当前在车周期对应的「服务中」账本流水 ID（用于 +1月结转完结、或下车时直接在原单附退费） */
+  activeLedgerEntryId?: string;
+  /** 标记已完成 v2 字段迁移，避免清空微信昵称后被旧 name 回填 */
+  schemaV2?: boolean;
 }
 
 /**
@@ -64,13 +122,15 @@ export interface AccountServiceSlot {
   carSize?: CarSize;
   /** Flow 服务专属：默认/当前模式（登号 / 拉家庭组） */
   flowMode?: FlowAccessMode;
+  /** colab / Flow 专属：若本周期已售出（含点数用完提前下车），记录当前周期订阅刷新日 YYYY-MM-DD；在该日期到来前不再提醒空位 */
+  soldUntilDate?: string;
   /** 该服务挂载的客户/客户群列表 */
   customers: CustomerSubscription[];
 }
 
 /**
  * AI 产品订阅主账号
- * 注：同一个 platformType + platformAccount 可同时关联多个 AIAccount（例如同时订 ChatGPT + 多个不同途径的 Gemini）
+ * 注：同一个 platformType + platformAccount 可同时关联多个 AIAccount（例如同时订 ChatGPT + 8个不同途径的 Gemini）
  */
 export interface AIAccount {
   id: string;
@@ -79,13 +139,13 @@ export interface AIAccount {
   accountEmail: string;
   /** 账号别名/编号（如“土区主力1号车”，选填） */
   alias?: string;
-  /** 扣款平台：Apple ID 或 Google Play */
+  /** 扣款平台：Apple ID (App Store) 或 Google Play */
   platformType: PaymentPlatform;
   /** 对应的平台账号（如 AppStore 账号 / Google Play 账号） */
   platformAccount: string;
-  /** 订阅途径：Gemini支持 Google/Gemini/Google One/notebook；ChatGPT仅 ChatGPT */
+  /** 订阅途径：Gemini支持 8 大官方途径；ChatGPT 为 ChatGPT */
   subscriptionChannel: SubscriptionChannel;
-  /** 产品类别（如 Plus / Pro 10x / Pro 20x / Pro / Ultra 或自定义） */
+  /** 产品类别（Gemini: Pro / Ultra 5x / Ultra 20x；ChatGPT: Plus / Pro 10x / Pro 20x） */
   tier: string;
   /** 账号订阅续费日期 YYYY-MM-DD */
   renewalDate: string;
@@ -95,8 +155,20 @@ export interface AIAccount {
   currency: CurrencyCode;
   /** 账号包含的服务列表 */
   services: AccountServiceSlot[];
+  /** 当前计费周期对应的「使用中」账本支出流水 ID */
+  activeLedgerEntryId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * 独立持久化的平台账号记录（支持单独新增与彻底删除）
+ */
+export interface SavedPlatformAccount {
+  key: string;
+  platformType: PaymentPlatform;
+  platformAccount: string;
+  createdAt: string;
 }
 
 /**
@@ -110,17 +182,111 @@ export interface AccountPresetDraft {
 }
 
 /**
- * 工作台分类查看维度
+ * 底部主导航标签页
+ */
+export type MainTabId = 'workbench' | 'vacancies' | 'customers' | 'ledger';
+
+/**
+ * 工作台分类查看维度（已移除冗余的“按产品”，因外层已有 全部产品/Gemini/ChatGPT）
  */
 export type ViewPerspective =
   | 'by_account'   // 按 AI 产品账号
-  | 'by_product'   // 按 AI 产品 (Gemini / ChatGPT)
   | 'by_service'   // 按具体服务 (反重力家庭组 / Flow / colab / Gemini网页端 / 租号)
-  | 'by_platform'; // 按充值平台账号 (AppStore / Google Play 账号，支持一平台多AI账号&多途径)
+  | 'by_platform'; // 按充值平台账号 (App Store / Google Play 账号)
 
 export type ProductFilter = 'all' | AIProductId;
 
 export type UrgencyFilter = 'all' | 'urgent_account' | 'urgent_customer';
+
+/**
+ * 顶部概览收支框切换维度：当期在车 vs 账本累计总计
+ */
+export type DashboardFinanceScope = 'current' | 'ledger';
+
+/**
+ * 账本收支流水类型
+ */
+export type LedgerEntryType = 'income' | 'expense';
+
+export type LedgerServiceStatus = 'in_progress' | 'completed' | 'early_ended';
+
+export type LedgerCategory =
+  | 'account_open'             // 新建账号首期成本
+  | 'account_renew'            // 账号顺延+1月成本
+  | 'customer_onboard'         // 客户上车首期收款
+  | 'customer_renew'           // 客户+1月续费收款
+  | 'customer_offboard_normal' // 兼容未补录旧客正常下车收款
+  | 'customer_offboard_early'  // 提前下车（在原账单中附加退费 -xx）
+  | 'manual_income'            // 手动记入收入
+  | 'manual_expense';          // 手动记入支出
+
+export interface LedgerEntry {
+  id: string;
+  type: LedgerEntryType;
+  category: LedgerCategory;
+  /** 履约状态：in_progress(服务中/未完结) | completed(已完结) | early_ended(提前下车已退费结算) */
+  serviceStatus?: LedgerServiceStatus;
+  /** 发生日期 YYYY-MM-DD（用于按日期统计/筛选收入与支出明细） */
+  date: string;
+  /** 精确创建时间 ISO */
+  createdAt: string;
+  /** 实际净入账金额（提前下车时 = originalAmount - refundAmount） */
+  amount: number;
+  currency: CurrencyCode;
+  /** 原收款金额（当发生提前下车退费时保留原收款供对照） */
+  originalAmount?: number;
+  /** 原账单内附带的退费金额（提前下车时显示 -refundAmount） */
+  refundAmount?: number;
+  /** 提前下车退费发生日期 YYYY-MM-DD */
+  refundDate?: string;
+  /** 本期服务截止/到期日 YYYY-MM-DD（供账本展示周期） */
+  periodEndDate?: string;
+  product?: AIProductId;
+  accountId?: string;
+  accountLabel?: string;
+  accountEmail?: string;
+  accountAlias?: string;
+  tier?: string;
+  platformType?: PaymentPlatform;
+  platformAccount?: string;
+  subscriptionChannel?: SubscriptionChannel;
+  serviceType?: ServiceType;
+  customerId?: string;
+  archiveId?: string;
+  customerSnapshot?: CustomerIdentityFields;
+  title: string;
+  subtitle?: string;
+}
+
+/**
+ * 客户下车归档的历史服务记录（用于客户信息页查看历史服务、最后服务到期筛选与总付款核算）
+ */
+export interface CustomerHistoryRecord extends CustomerIdentityFields {
+  id: string;
+  originalCustomerId: string;
+  archiveId?: string;
+  name: string;
+  product: AIProductId;
+  accountId: string;
+  accountEmail: string;
+  accountAlias?: string;
+  serviceType: ServiceType;
+  flowMode?: FlowAccessMode;
+  startDate?: string;
+  /** 原定服务到期日 YYYY-MM-DD */
+  plannedExpiryDate: string;
+  /** 实际下车日期 YYYY-MM-DD */
+  offboardDate: string;
+  /** 实际服务截止/到期日（正常下车为原定到期日，提前下车为提前下车日，用于 n 个月内最后服务到期筛选） */
+  effectiveEndDate: string;
+  offboardMode: 'normal' | 'early';
+  originalPrice: number;
+  refundAmount: number;
+  netPrice: number;
+  currency: CurrencyCode;
+  ledgerEntryId?: string;
+  createdAt: string;
+}
 
 /**
  * 可选账号登录与云端备份状态
@@ -144,4 +310,8 @@ export interface BackupSnapshotPayload {
   exportedAt: string;
   accounts: AIAccount[];
   currencySettings?: CurrencySettings;
+  ledgerEntries?: LedgerEntry[];
+  customerHistory?: CustomerHistoryRecord[];
+  platformAccounts?: SavedPlatformAccount[];
+  customerArchives?: CustomerArchiveRecord[];
 }

@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Animated,
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -9,9 +10,18 @@ import {
 } from 'react-native';
 import { PERSPECTIVE_TABS, PRODUCT_CATALOG } from '../constants/catalog';
 import { useWorkbench } from '../state/useWorkbenchStore';
-import { AIAccount, CustomerSubscription } from '../types/models';
+import {
+  AccountServiceSlot,
+  AIAccount,
+  CustomerSubscription,
+} from '../types/models';
+import {
+  countMergedCustomersForStats,
+  getCustomerDisplayName,
+} from '../utils/customerIdentity';
 import {
   formatMultiCurrencyTotals,
+  getEffectiveCustomerRenewalDate,
   getRenewalStatus,
 } from '../utils/formatters';
 import { triggerSelectionHaptic } from './AnimatedPrimitives';
@@ -34,12 +44,16 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
     setFocusedGroup,
     currencySettings,
     toggleDisplayCurrency,
+    dashboardFinanceScope,
+    toggleDashboardFinanceScope,
+    ledgerEntries,
+    setActiveTab,
   } = useWorkbench();
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const focusPillAnim = useRef(new Animated.Value(focusedGroup ? 1 : 0)).current;
 
-  const linkageSignature = `${productFilter}-${perspective}-${urgencyFilter}-${focusedGroup?.id ?? 'none'}-${currencySettings.displayInCNY}`;
+  const linkageSignature = `${productFilter}-${perspective}-${urgencyFilter}-${focusedGroup?.id ?? 'none'}-${currencySettings.displayInCNY}-${dashboardFinanceScope}`;
 
   useEffect(() => {
     pulseAnim.setValue(0.972);
@@ -70,8 +84,9 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
   }, [focusedGroup, productFilter]);
 
   const summary = useMemo(() => {
-    const allCustomers: {
+    const allCustomerRefs: {
       customer: CustomerSubscription;
+      service: AccountServiceSlot;
       account: AIAccount;
     }[] = [];
 
@@ -88,47 +103,76 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
       }
       for (const svc of acc.services) {
         for (const c of svc.customers) {
-          allCustomers.push({ customer: c, account: acc });
+          allCustomerRefs.push({ customer: c, service: svc, account: acc });
         }
       }
     }
 
-    let urgentCustomers = 0;
-    let nearestCustomerDays: number | null = null;
-    let nearestCustomerLabel = '暂无客户';
+    // 同一客户跨服务归并统计（微信号/手机号/备注/谷歌号任一相同视为同一客户）
+    const mergedStats = countMergedCustomersForStats(allCustomerRefs);
 
-    for (const item of allCustomers) {
-      const st = getRenewalStatus(item.customer.renewalDate);
-      if (st.isUrgent) urgentCustomers += 1;
+    let nearestCustomerDays: number | null = null;
+    let nearestCustomerLabel = '暂无在车客户';
+
+    for (const item of allCustomerRefs) {
+      const effDate = getEffectiveCustomerRenewalDate(
+        item.customer,
+        item.service.type,
+        item.account.renewalDate
+      );
+      const st = getRenewalStatus(effDate);
       if (nearestCustomerDays === null || st.daysLeft < nearestCustomerDays) {
         nearestCustomerDays = st.daysLeft;
-        nearestCustomerLabel = `${item.customer.name} · ${st.shortLabel}`;
+        nearestCustomerLabel = `${getCustomerDisplayName(item.customer)} · ${st.shortLabel}`;
       }
     }
 
-    const costText = formatMultiCurrencyTotals(
+    const currentCostText = formatMultiCurrencyTotals(
       filteredAccounts.map((a) => ({ price: a.price, currency: a.currency })),
       currencySettings
     );
-    const revenueText = formatMultiCurrencyTotals(
-      allCustomers.map((x) => ({
+    const currentRevenueText = formatMultiCurrencyTotals(
+      allCustomerRefs.map((x) => ({
         price: x.customer.price,
         currency: x.customer.currency,
       })),
       currencySettings
     );
 
+    const matchedLedger =
+      productFilter === 'all'
+        ? ledgerEntries
+        : ledgerEntries.filter(
+            (e) => !e.product || e.product === productFilter
+          );
+
+    const ledgerCostText = formatMultiCurrencyTotals(
+      matchedLedger
+        .filter((e) => e.type === 'expense')
+        .map((e) => ({ price: e.amount, currency: e.currency })),
+      currencySettings
+    );
+    const ledgerRevenueText = formatMultiCurrencyTotals(
+      matchedLedger
+        .filter((e) => e.type === 'income')
+        .map((e) => ({ price: e.amount, currency: e.currency })),
+      currencySettings
+    );
+
     return {
       accountCount: filteredAccounts.length,
-      customerCount: allCustomers.length,
+      customerCount: mergedStats.uniqueCustomerCount,
+      subscriptionCount: mergedStats.subscriptionCount,
       urgentAccounts,
-      urgentCustomers,
+      urgentCustomers: mergedStats.uniqueUrgentCustomerCount,
       nearestAccountLabel,
       nearestCustomerLabel,
-      costText,
-      revenueText,
+      currentCostText,
+      currentRevenueText,
+      ledgerCostText,
+      ledgerRevenueText,
     };
-  }, [filteredAccounts, currencySettings]);
+  }, [filteredAccounts, currencySettings, ledgerEntries, productFilter]);
 
   const perspectiveMeta =
     PERSPECTIVE_TABS.find((t) => t.id === perspective) ?? PERSPECTIVE_TABS[0];
@@ -146,6 +190,8 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
     ? focusedGroup.urgentCustomerCount
     : summary.urgentCustomers;
 
+  const isCurrentScope = dashboardFinanceScope === 'current';
+
   return (
     <Animated.View
       style={[
@@ -160,7 +206,15 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
 
       <View style={styles.topRow}>
         <View style={styles.scopeBadge}>
-          <View style={[styles.scopeDot, { backgroundColor: activeAccent }]} />
+          {productFilter === 'all' ? (
+            <Ionicons name="apps" size={13} color={activeAccent} />
+          ) : (
+            <Image
+              source={PRODUCT_CATALOG[productFilter].logo}
+              style={styles.scopeLogo}
+              resizeMode="contain"
+            />
+          )}
           <Text style={styles.scopeText}>
             {productFilter === 'all'
               ? '全部产品'
@@ -219,9 +273,11 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
             <Text style={styles.metricLabel}>账号待续费</Text>
             <Ionicons
               name={
-                urgencyFilter === 'urgent_account' ? 'funnel' : 'calendar-outline'
+                urgencyFilter === 'urgent_account'
+                  ? 'funnel'
+                  : 'calendar-outline'
               }
-              size={13}
+              size={14}
               color={displayUrgentAccount > 0 ? '#FBBF24' : '#94A3B8'}
             />
           </View>
@@ -259,7 +315,7 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
               name={
                 urgencyFilter === 'urgent_customer' ? 'funnel' : 'people-outline'
               }
-              size={13}
+              size={14}
               color={displayUrgentCustomer > 0 ? '#FDA4AF' : '#94A3B8'}
             />
           </View>
@@ -272,7 +328,13 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
             >
               {displayUrgentCustomer}
             </Text>
-            <Text style={styles.metricFraction}>/ {displayCustomerCount} 组</Text>
+            <Text style={styles.metricFraction}>
+              / {displayCustomerCount} 位
+              {!focusedGroup &&
+              summary.subscriptionCount > summary.customerCount
+                ? `(${summary.subscriptionCount}项)`
+                : ''}
+            </Text>
           </View>
           <Text numberOfLines={1} style={styles.metricFoot}>
             {summary.nearestCustomerLabel}
@@ -280,58 +342,94 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
         </Pressable>
       </View>
 
-      {/* 底部收支条：点击任意金额立即切换「外币原币 / 折合人民币¥」 */}
-      <View style={styles.financeStrip}>
-        <Pressable
-          onPress={toggleDisplayCurrency}
-          style={styles.financeItem}
-        >
-          <View style={styles.financeLabelRow}>
-            <Text style={styles.financeLabel}>账号成本(点金额切¥)</Text>
-            <Ionicons name="swap-horizontal" size={11} color="#94A3B8" />
-          </View>
-          <Text numberOfLines={1} style={styles.financeCostValue}>
-            {summary.costText}
-          </Text>
-        </Pressable>
-
-        <View style={styles.financeDivider} />
-
-        <Pressable
-          onPress={toggleDisplayCurrency}
-          style={styles.financeItem}
-        >
-          <Text style={styles.financeLabel}>客户收款合计</Text>
-          <Text numberOfLines={1} style={styles.financeRevValue}>
-            {summary.revenueText}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          hitSlop={8}
-          onPress={() => {
-            triggerSelectionHaptic();
-            onOpenExchangeRates();
-          }}
-          style={[
-            styles.rateModeBtn,
-            currencySettings.displayInCNY && styles.rateModeBtnActive,
-          ]}
-        >
-          <Ionicons
-            name="options-outline"
-            size={12}
-            color={currencySettings.displayInCNY ? '#C7D2FE' : '#94A3B8'}
-          />
-          <Text
+      {/* 底部快速总览收支条：支持一键切换「当期在车 / 账本总计」、点金额切换「原币 / 人民币¥」、以及跳转账本与设置汇率 */}
+      <View style={styles.financeContainer}>
+        <View style={styles.financeTopBar}>
+          <Pressable
+            hitSlop={6}
+            onPress={toggleDashboardFinanceScope}
             style={[
-              styles.rateModeText,
-              currencySettings.displayInCNY && { color: '#E0E7FF' },
+              styles.scopeSwitchChip,
+              !isCurrentScope && styles.scopeSwitchChipLedger,
             ]}
           >
-            {currencySettings.displayInCNY ? '折合¥' : '原币'}
-          </Text>
-        </Pressable>
+            <Ionicons
+              name="swap-vertical"
+              size={11}
+              color={isCurrentScope ? '#A5B4FC' : '#6EE7B7'}
+            />
+            <Text
+              style={[
+                styles.scopeSwitchText,
+                !isCurrentScope && { color: '#A7F3D0' },
+              ]}
+            >
+              {isCurrentScope ? '当期在车 (点切总账)' : '账本累计 (点切当期)'}
+            </Text>
+          </Pressable>
+
+          <View style={styles.financeTopRight}>
+            <Pressable
+              hitSlop={6}
+              onPress={() => setActiveTab('ledger')}
+              style={styles.miniTopLink}
+            >
+              <Ionicons name="receipt-outline" size={11.5} color="#C7D2FE" />
+              <Text style={styles.miniTopLinkText}>查账本</Text>
+            </Pressable>
+
+            <Pressable
+              hitSlop={6}
+              onPress={() => {
+                triggerSelectionHaptic();
+                onOpenExchangeRates();
+              }}
+              style={[
+                styles.miniTopLink,
+                currencySettings.displayInCNY && styles.miniTopLinkActive,
+              ]}
+            >
+              <Ionicons
+                name="sync-outline"
+                size={11.5}
+                color={currencySettings.displayInCNY ? '#E0E7FF' : '#CBD5E1'}
+              />
+              <Text style={styles.miniTopLinkText}>
+                {currencySettings.displayInCNY ? '折合¥·汇率' : '原币·汇率'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
+        <View style={styles.financeValuesRow}>
+          <Pressable onPress={toggleDisplayCurrency} style={styles.financeItem}>
+            <View style={styles.financeLabelRow}>
+              <Ionicons name="card-outline" size={11} color="#94A3B8" />
+              <Text style={styles.financeLabel}>
+                {isCurrentScope ? '当期成本 (点切¥)' : '累计总支出 (点切¥)'}
+              </Text>
+            </View>
+            <Text numberOfLines={1} style={styles.financeCostValue}>
+              {isCurrentScope ? summary.currentCostText : summary.ledgerCostText}
+            </Text>
+          </Pressable>
+
+          <View style={styles.financeDivider} />
+
+          <Pressable onPress={toggleDisplayCurrency} style={styles.financeItem}>
+            <View style={styles.financeLabelRow}>
+              <Ionicons name="cash-outline" size={11} color="#6EE7B7" />
+              <Text style={styles.financeLabel}>
+                {isCurrentScope ? '当期在车收款' : '累计总收入'}
+              </Text>
+            </View>
+            <Text numberOfLines={1} style={styles.financeRevValue}>
+              {isCurrentScope
+                ? summary.currentRevenueText
+                : summary.ledgerRevenueText}
+            </Text>
+          </Pressable>
+        </View>
       </View>
     </Animated.View>
   );
@@ -368,14 +466,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.09)',
     paddingHorizontal: 9,
     paddingVertical: 4.5,
     borderRadius: 999,
   },
-  scopeDot: {
-    width: 7,
-    height: 7,
+  scopeLogo: {
+    width: 14,
+    height: 14,
     borderRadius: 3.5,
   },
   scopeText: {
@@ -410,7 +508,7 @@ const styles = StyleSheet.create({
   metricsRow: {
     flexDirection: 'row',
     gap: 10,
-    marginBottom: 12,
+    marginBottom: 11,
   },
   metricTile: {
     flex: 1,
@@ -454,30 +552,86 @@ const styles = StyleSheet.create({
   },
   metricFraction: {
     color: '#94A3B8',
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
   },
   metricFoot: {
     color: '#94A3B8',
     fontSize: 11,
   },
-  financeStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  financeContainer: {
     backgroundColor: 'rgba(15, 23, 42, 0.55)',
     borderRadius: 12,
-    paddingVertical: 9,
+    paddingVertical: 8.5,
     paddingHorizontal: 11,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.06)',
+    gap: 7,
+  },
+  financeTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  scopeSwitchChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(99, 102, 241, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(165, 180, 252, 0.3)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  scopeSwitchChipLedger: {
+    backgroundColor: 'rgba(16, 185, 129, 0.2)',
+    borderColor: 'rgba(110, 231, 183, 0.35)',
+  },
+  scopeSwitchText: {
+    color: '#C7D2FE',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  financeTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  miniTopLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 7,
+  },
+  miniTopLinkActive: {
+    backgroundColor: 'rgba(99, 102, 241, 0.28)',
+    borderColor: 'rgba(165, 180, 252, 0.45)',
+  },
+  miniTopLinkText: {
+    color: '#E2E8F0',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  financeValuesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   financeItem: {
     flex: 1,
+    minWidth: 0,
   },
   financeLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 3.5,
+    marginBottom: 2,
   },
   financeDivider: {
     width: 1,
@@ -488,37 +642,15 @@ const styles = StyleSheet.create({
   financeLabel: {
     color: '#94A3B8',
     fontSize: 10.5,
-    marginBottom: 2,
   },
   financeCostValue: {
     color: '#E2E8F0',
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
   },
   financeRevValue: {
     color: '#34D399',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  rateModeBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3.5,
-    marginLeft: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 5.5,
-    borderRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-  },
-  rateModeBtnActive: {
-    backgroundColor: 'rgba(99, 102, 241, 0.28)',
-    borderColor: 'rgba(165, 180, 252, 0.45)',
-  },
-  rateModeText: {
-    color: '#CBD5E1',
-    fontSize: 11,
+    fontSize: 13.5,
     fontWeight: '700',
   },
 });

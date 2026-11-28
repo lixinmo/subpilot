@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   CAR_SIZE_OPTIONS,
   FLOW_MODE_OPTIONS,
+  getChannelMeta,
+  getTierIconName,
   PLATFORM_CATALOG,
   PRODUCT_CATALOG,
   SERVICE_CATALOG,
@@ -15,12 +17,23 @@ import {
   AIAccount,
   CarSize,
   CustomerSubscription,
+  FlowAccessMode,
 } from '../types/models';
 import {
-  countAccountCustomers,
+  countMergedCustomersForStats,
+  getCustomerDisplayName,
+  getCustomerIdentitySummary,
+} from '../utils/customerIdentity';
+import {
   formatMoney,
+  getCustomerUsedTimeInfo,
+  getEffectiveCustomerRenewalDate,
   getRenewalStatus,
+  isAccountBoundService,
+  parseDateString,
+  toDateString,
 } from '../utils/formatters';
+import { isServiceCycleAlreadySold } from '../utils/vacancyHelper';
 import {
   AnimatedCollapsible,
   CascadeCardEntrance,
@@ -28,6 +41,7 @@ import {
   triggerImpactHaptic,
   triggerSelectionHaptic,
 } from './AnimatedPrimitives';
+import { DropdownOption, DropdownSelect } from './DropdownSelect';
 
 interface AccountPerspectiveListProps {
   accounts: AIAccount[];
@@ -40,7 +54,29 @@ interface AccountPerspectiveListProps {
     service: AccountServiceSlot,
     customer: CustomerSubscription
   ) => void;
+  onOffboardCustomer: (
+    account: AIAccount,
+    service: AccountServiceSlot,
+    customer: CustomerSubscription
+  ) => void;
 }
+
+const CAR_DROPDOWN_OPTIONS: DropdownOption<CarSize>[] = CAR_SIZE_OPTIONS.map(
+  (o) => ({
+    value: o.value,
+    label: o.label,
+    iconName: o.iconName,
+    iconColor: '#6D28D9',
+  })
+);
+
+const FLOW_DROPDOWN_OPTIONS: DropdownOption<FlowAccessMode>[] =
+  FLOW_MODE_OPTIONS.map((o) => ({
+    value: o.value,
+    label: o.label,
+    iconName: o.iconName,
+    iconColor: '#2563EB',
+  }));
 
 export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
   accounts,
@@ -49,6 +85,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
   onEditAccount,
   onAddCustomer,
   onEditCustomer,
+  onOffboardCustomer,
 }) => {
   const {
     focusedGroup,
@@ -81,6 +118,10 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
       {accounts.map((account, index) => {
         const productMeta = PRODUCT_CATALOG[account.product];
         const platformMeta = PLATFORM_CATALOG[account.platformType];
+        const channelMeta = getChannelMeta(
+          account.subscriptionChannel,
+          account.product
+        );
         const renewal = getRenewalStatus(account.renewalDate);
         const expanded = Boolean(expandedIds[account.id]);
         const isFocused = focusedGroup?.id === account.id;
@@ -93,14 +134,10 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
         );
         const sharedCount = sharedPlatSummary?.accountCount ?? 1;
 
-        const totalCustomers = countAccountCustomers(account);
-        const urgentCustomersCount = account.services.reduce(
-          (sum, svc) =>
-            sum +
-            svc.customers.filter((c) => getRenewalStatus(c.renewalDate).isUrgent)
-              .length,
-          0
+        const accCustomerRefs = account.services.flatMap((svc) =>
+          svc.customers.map((c) => ({ customer: c, service: svc, account }))
         );
+        const mergedStats = countMergedCustomersForStats(accCustomerRefs);
 
         const focusPayload: FocusedContextInfo = {
           id: account.id,
@@ -108,9 +145,9 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
           subtitle: `${productMeta.name} ${account.tier} · ${renewal.shortLabel}`,
           accentColor: productMeta.accent,
           accountCount: 1,
-          customerCount: totalCustomers,
+          customerCount: mergedStats.uniqueCustomerCount,
           urgentAccountCount: renewal.isUrgent ? 1 : 0,
-          urgentCustomerCount: urgentCustomersCount,
+          urgentCustomerCount: mergedStats.uniqueUrgentCustomerCount,
         };
 
         return (
@@ -151,6 +188,11 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                         { backgroundColor: productMeta.accentSoft },
                       ]}
                     >
+                      <Image
+                        source={productMeta.logo}
+                        style={styles.productTagLogo}
+                        resizeMode="contain"
+                      />
                       <Text
                         style={[
                           styles.productTagText,
@@ -160,11 +202,16 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                         {productMeta.name}
                       </Text>
                     </View>
+
                     <View style={styles.tierTag}>
+                      <Ionicons
+                        name={getTierIconName(account.tier)}
+                        size={10.5}
+                        color="#FDE047"
+                      />
                       <Text style={styles.tierTagText}>{account.tier}</Text>
                     </View>
 
-                    {/* 点击金额直接切换原币 / 人民币(≈¥) */}
                     <Pressable
                       hitSlop={6}
                       onPress={(e) => {
@@ -193,6 +240,17 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                         },
                       ]}
                     >
+                      <Ionicons
+                        name={
+                          renewal.urgency === 'overdue'
+                            ? 'alert-circle'
+                            : renewal.urgency === 'soon'
+                            ? 'time-outline'
+                            : 'calendar-outline'
+                        }
+                        size={11.5}
+                        color={renewal.textColor}
+                      />
                       <Text
                         style={[
                           styles.renewalBadgeText,
@@ -207,28 +265,44 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                 </View>
 
                 <View style={styles.identityRow}>
-                  <Text numberOfLines={1} style={styles.accountPrimaryTitle}>
-                    {account.alias
-                      ? `${account.alias} · ${account.accountEmail}`
-                      : account.accountEmail}
-                  </Text>
-                  <Text style={styles.dateExactText}>
-                    续费日 {account.renewalDate}
-                  </Text>
+                  <View style={styles.identityLeft}>
+                    <Ionicons
+                      name="person-circle-outline"
+                      size={15.5}
+                      color={productMeta.accent}
+                    />
+                    <Text numberOfLines={1} style={styles.accountPrimaryTitle}>
+                      {account.alias
+                        ? `${account.alias} · ${account.accountEmail}`
+                        : account.accountEmail}
+                    </Text>
+                  </View>
+                  <View style={styles.datePillInline}>
+                    <Ionicons
+                      name="calendar-clear-outline"
+                      size={11}
+                      color={THEME.textMuted}
+                    />
+                    <Text style={styles.dateExactText}>
+                      {account.renewalDate}
+                    </Text>
+                  </View>
                 </View>
 
-                {/* 充值渠道 + 平台账号条（若一平台绑多号，自动展示共绑数量） */}
                 <View style={styles.channelBar}>
                   <View
                     style={[
                       styles.platformChip,
-                      { backgroundColor: platformMeta.bg },
+                      {
+                        backgroundColor: platformMeta.bg,
+                        borderColor: platformMeta.border,
+                      },
                     ]}
                   >
-                    <Ionicons
-                      name={platformMeta.iconName}
-                      size={12}
-                      color={platformMeta.tint}
+                    <Image
+                      source={platformMeta.logo}
+                      style={styles.channelLogo}
+                      resizeMode="contain"
                     />
                     <Text
                       style={[
@@ -247,14 +321,21 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                   />
 
                   <View style={styles.routeChip}>
-                    <Text style={styles.routeChipText}>
-                      途径: {account.subscriptionChannel}
+                    <Image
+                      source={channelMeta.logo}
+                      style={styles.channelLogo}
+                      resizeMode="contain"
+                    />
+                    <Text numberOfLines={1} style={styles.routeChipText}>
+                      {channelMeta.label}
                     </Text>
                   </View>
 
                   <Text numberOfLines={1} style={styles.platformAccText}>
-                    {account.platformAccount}
-                    {sharedCount > 1 ? ` (共供${sharedCount}号)` : ''}
+                    {account.platformAccount || '未绑平台号'}
+                    {account.platformAccount && sharedCount > 1
+                      ? ` (${sharedCount}号)`
+                      : ''}
                   </Text>
                 </View>
 
@@ -263,22 +344,42 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                     <View style={styles.collapsedSvcRow}>
                       {account.services.map((svc) => {
                         const sMeta = SERVICE_CATALOG[svc.type];
+                        const cycleDone =
+                          svc.customers.length === 0 &&
+                          isServiceCycleAlreadySold(svc);
                         const label =
                           svc.type === 'antigravity_family'
-                            ? `反重力 ${svc.customers.length}/${svc.carSize ?? 5}人车`
+                            ? `反重力 ${svc.customers.length}/${svc.carSize ?? 5}`
                             : svc.type === 'flow'
-                            ? `Flow(${svc.flowMode === 'login' ? '登号' : '家庭组'}) ${svc.customers.length}`
+                            ? cycleDone
+                              ? 'Flow 本期已完结'
+                              : `Flow·${svc.flowMode === 'login' ? '登号' : '家庭组'} ${svc.customers.length}`
+                            : cycleDone
+                            ? `${sMeta.shortName} 本期已完结`
                             : `${sMeta.shortName} ${svc.customers.length}`;
                         return (
                           <View key={svc.id} style={styles.miniSummaryChip}>
+                            {sMeta.logo ? (
+                              <Image
+                                source={sMeta.logo}
+                                style={styles.miniSummaryLogo}
+                                resizeMode="contain"
+                              />
+                            ) : (
+                              <Ionicons
+                                name={sMeta.iconName}
+                                size={10.5}
+                                color={sMeta.badgeColor}
+                              />
+                            )}
                             <Text style={styles.miniSummaryText}>{label}</Text>
                           </View>
                         );
                       })}
                     </View>
-                    {urgentCustomersCount > 0 && (
+                    {mergedStats.uniqueUrgentCustomerCount > 0 && (
                       <Text style={styles.urgentMiniHint}>
-                        {urgentCustomersCount}位待续
+                        {mergedStats.uniqueUrgentCustomerCount}位待续
                       </Text>
                     )}
                   </View>
@@ -296,7 +397,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                       style={styles.secondaryActionBtn}
                     >
                       <Ionicons
-                        name="create-outline"
+                        name="options-outline"
                         size={14}
                         color={THEME.textPrimary}
                       />
@@ -326,7 +427,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                           { color: productMeta.accent },
                         ]}
                       >
-                        账号顺延+1月
+                        顺延+1月(记成本)
                       </Text>
                     </Pressable>
                   </View>
@@ -334,12 +435,37 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                   <View style={styles.servicesStack}>
                     {account.services.map((svc) => {
                       const sMeta = SERVICE_CATALOG[svc.type];
+                      const boundToAccount = isAccountBoundService(svc.type);
+                      const sortedSvcCustomers = [...svc.customers].sort(
+                        (a, b) =>
+                          parseDateString(
+                            getEffectiveCustomerRenewalDate(
+                              a,
+                              svc.type,
+                              account.renewalDate
+                            )
+                          ).getTime() -
+                          parseDateString(
+                            getEffectiveCustomerRenewalDate(
+                              b,
+                              svc.type,
+                              account.renewalDate
+                            )
+                          ).getTime()
+                      );
                       const visibleCustomers =
                         urgencyFilter === 'urgent_customer'
-                          ? svc.customers.filter(
-                              (c) => getRenewalStatus(c.renewalDate).isUrgent
+                          ? sortedSvcCustomers.filter(
+                              (c) =>
+                                getRenewalStatus(
+                                  getEffectiveCustomerRenewalDate(
+                                    c,
+                                    svc.type,
+                                    account.renewalDate
+                                  )
+                                ).isUrgent
                             )
-                          : svc.customers;
+                          : sortedSvcCustomers;
 
                       return (
                         <View key={svc.id} style={styles.serviceBlock}>
@@ -351,6 +477,19 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                   { backgroundColor: sMeta.badgeBg },
                                 ]}
                               >
+                                {sMeta.logo ? (
+                                  <Image
+                                    source={sMeta.logo}
+                                    style={styles.serviceBadgeLogo}
+                                    resizeMode="contain"
+                                  />
+                                ) : (
+                                  <Ionicons
+                                    name={sMeta.iconName}
+                                    size={12.5}
+                                    color={sMeta.badgeColor}
+                                  />
+                                )}
                                 <Text
                                   style={[
                                     styles.serviceBadgeText,
@@ -360,6 +499,12 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                   {sMeta.name}
                                 </Text>
                               </View>
+
+                              {boundToAccount && (
+                                <Text style={styles.boundTagText}>
+                                  随号剩 {renewal.daysLeft >= 0 ? `${renewal.daysLeft}天` : renewal.shortLabel}
+                                </Text>
+                              )}
 
                               {svc.type === 'antigravity_family' && (
                                 <View style={styles.seatDotsWrap}>
@@ -389,130 +534,109 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                               )}
                             </View>
 
-                            <Pressable
-                              onPress={() => {
-                                triggerSelectionHaptic();
-                                onAddCustomer(account, svc);
-                              }}
-                              style={styles.addCustomerBtn}
-                            >
-                              <Ionicons
-                                name="add"
-                                size={14}
-                                color={productMeta.accent}
-                              />
-                              <Text
-                                style={[
-                                  styles.addCustomerText,
-                                  { color: productMeta.accent },
-                                ]}
+                            <View style={styles.serviceHeaderActions}>
+                              {svc.type === 'antigravity_family' && (
+                                <DropdownSelect<CarSize>
+                                  compact
+                                  value={(svc.carSize ?? 5) as CarSize}
+                                  options={CAR_DROPDOWN_OPTIONS}
+                                  accentColor={sMeta.badgeColor}
+                                  minMenuWidth={150}
+                                  menuTitle="选择车型容量"
+                                  onChange={(nextSize) =>
+                                    updateServiceCarSize(
+                                      account.id,
+                                      svc.id,
+                                      nextSize
+                                    )
+                                  }
+                                />
+                              )}
+
+                              {svc.type === 'flow' && (
+                                <DropdownSelect<FlowAccessMode>
+                                  compact
+                                  value={svc.flowMode ?? 'family_invite'}
+                                  options={FLOW_DROPDOWN_OPTIONS}
+                                  accentColor={sMeta.badgeColor}
+                                  minMenuWidth={160}
+                                  menuTitle="选择默认交付方式"
+                                  onChange={(nextMode) =>
+                                    updateServiceFlowMode(
+                                      account.id,
+                                      svc.id,
+                                      nextMode
+                                    )
+                                  }
+                                />
+                              )}
+
+                              <Pressable
+                                onPress={() => {
+                                  triggerSelectionHaptic();
+                                  onAddCustomer(account, svc);
+                                }}
+                                style={styles.addCustomerBtn}
                               >
-                                加客户
-                              </Text>
-                            </Pressable>
+                                <Ionicons
+                                  name="person-add-outline"
+                                  size={12.5}
+                                  color={productMeta.accent}
+                                />
+                                <Text
+                                  style={[
+                                    styles.addCustomerText,
+                                    { color: productMeta.accent },
+                                  ]}
+                                >
+                                  加客户
+                                </Text>
+                              </Pressable>
+                            </View>
                           </View>
-
-                          {svc.type === 'antigravity_family' && (
-                            <View style={styles.inlineConfigRow}>
-                              <Text style={styles.inlineConfigLabel}>
-                                车型容量:
-                              </Text>
-                              <View style={styles.inlinePillsWrap}>
-                                {CAR_SIZE_OPTIONS.map((opt) => {
-                                  const active =
-                                    (svc.carSize ?? 5) === opt.value;
-                                  return (
-                                    <Pressable
-                                      key={opt.value}
-                                      onPress={() => {
-                                        triggerSelectionHaptic();
-                                        updateServiceCarSize(
-                                          account.id,
-                                          svc.id,
-                                          opt.value as CarSize
-                                        );
-                                      }}
-                                      style={[
-                                        styles.inlineOptionPill,
-                                        active && {
-                                          backgroundColor: sMeta.badgeColor,
-                                          borderColor: sMeta.badgeColor,
-                                        },
-                                      ]}
-                                    >
-                                      <Text
-                                        style={[
-                                          styles.inlineOptionText,
-                                          active &&
-                                            styles.inlineOptionTextActive,
-                                        ]}
-                                      >
-                                        {opt.label}
-                                      </Text>
-                                    </Pressable>
-                                  );
-                                })}
-                              </View>
-                            </View>
-                          )}
-
-                          {svc.type === 'flow' && (
-                            <View style={styles.inlineConfigRow}>
-                              <Text style={styles.inlineConfigLabel}>
-                                交付方式:
-                              </Text>
-                              <View style={styles.inlinePillsWrap}>
-                                {FLOW_MODE_OPTIONS.map((opt) => {
-                                  const active =
-                                    (svc.flowMode ?? 'family_invite') ===
-                                    opt.value;
-                                  return (
-                                    <Pressable
-                                      key={opt.value}
-                                      onPress={() => {
-                                        triggerSelectionHaptic();
-                                        updateServiceFlowMode(
-                                          account.id,
-                                          svc.id,
-                                          opt.value
-                                        );
-                                      }}
-                                      style={[
-                                        styles.inlineOptionPill,
-                                        active && {
-                                          backgroundColor: sMeta.badgeColor,
-                                          borderColor: sMeta.badgeColor,
-                                        },
-                                      ]}
-                                    >
-                                      <Text
-                                        style={[
-                                          styles.inlineOptionText,
-                                          active &&
-                                            styles.inlineOptionTextActive,
-                                        ]}
-                                      >
-                                        {opt.label}
-                                      </Text>
-                                    </Pressable>
-                                  );
-                                })}
-                              </View>
-                            </View>
-                          )}
 
                           {visibleCustomers.length === 0 ? (
                             <Text style={styles.emptyCustomerHint}>
                               {urgencyFilter === 'urgent_customer'
                                 ? '该服务下无 7 天内临期客户'
-                                : '暂未挂载客户，点击右上「+ 加客户」录入'}
+                                : isServiceCycleAlreadySold(
+                                    svc,
+                                    toDateString(new Date())
+                                  )
+                                ? `本周期已售出完结（${svc.soldUntilDate} 订阅日刷新后再提醒待售）`
+                                : '暂未挂载客户，点击右上「加客户」录入'}
                             </Text>
                           ) : (
                             <View style={styles.customerList}>
                               {visibleCustomers.map((cust) => {
-                                const cStatus = getRenewalStatus(
-                                  cust.renewalDate
-                                );
+                                const effExpiry =
+                                  getEffectiveCustomerRenewalDate(
+                                    cust,
+                                    svc.type,
+                                    account.renewalDate
+                                  );
+                                const cStatus = getRenewalStatus(effExpiry);
+                                const usedInfo = boundToAccount
+                                  ? getCustomerUsedTimeInfo(cust.startDate)
+                                  : null;
+                                const idSummary =
+                                  getCustomerIdentitySummary(cust);
+
+                                const metaParts: string[] = [];
+                                if (boundToAccount) {
+                                  if (usedInfo) {
+                                    metaParts.push(usedInfo.label);
+                                  }
+                                  metaParts.push(
+                                    `随号剩余: ${cStatus.label}`
+                                  );
+                                } else {
+                                  metaParts.push(`到期 ${cust.renewalDate}`);
+                                }
+                                if (idSummary) {
+                                  metaParts.push(idSummary);
+                                }
+
                                 return (
                                   <Pressable
                                     key={cust.id}
@@ -524,11 +648,16 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                   >
                                     <View style={styles.customerLeft}>
                                       <View style={styles.customerNameLine}>
+                                        <Ionicons
+                                          name="person-outline"
+                                          size={12.5}
+                                          color={sMeta.badgeColor}
+                                        />
                                         <Text
                                           numberOfLines={1}
                                           style={styles.customerName}
                                         >
-                                          {cust.name}
+                                          {getCustomerDisplayName(cust)}
                                         </Text>
                                         {svc.type === 'flow' &&
                                           cust.flowMode && (
@@ -547,8 +676,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                         numberOfLines={1}
                                         style={styles.customerMetaText}
                                       >
-                                        到期 {cust.renewalDate}
-                                        {cust.note ? ` · ${cust.note}` : ''}
+                                        {metaParts.join(' · ')}
                                       </Text>
                                     </View>
 
@@ -584,7 +712,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                         </Text>
                                       </View>
                                       <Pressable
-                                        hitSlop={6}
+                                        hitSlop={5}
                                         onPress={(e) => {
                                           e.stopPropagation();
                                           triggerImpactHaptic();
@@ -599,6 +727,23 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                       >
                                         <Text style={styles.plusMonthText}>
                                           +1月
+                                        </Text>
+                                      </Pressable>
+                                      <Pressable
+                                        hitSlop={5}
+                                        onPress={(e) => {
+                                          e.stopPropagation();
+                                          triggerSelectionHaptic();
+                                          onOffboardCustomer(
+                                            account,
+                                            svc,
+                                            cust
+                                          );
+                                        }}
+                                        style={styles.offboardChip}
+                                      >
+                                        <Text style={styles.offboardChipText}>
+                                          下车
                                         </Text>
                                       </Pressable>
                                     </View>
@@ -666,10 +811,10 @@ const styles = StyleSheet.create({
     width: 3.5,
   },
   cardHeader: {
-    paddingLeft: 15,
-    paddingRight: 13,
-    paddingTop: 13,
-    paddingBottom: 12,
+    paddingLeft: 14,
+    paddingRight: 12,
+    paddingTop: 12,
+    paddingBottom: 11,
     gap: 8,
   },
   headerTopRow: {
@@ -681,21 +826,32 @@ const styles = StyleSheet.create({
   productBadges: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5.5,
     flexShrink: 1,
   },
   productTag: {
-    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    paddingHorizontal: 7.5,
     paddingVertical: 3,
     borderRadius: 6,
+  },
+  productTagLogo: {
+    width: 13.5,
+    height: 13.5,
+    borderRadius: 3,
   },
   productTagText: {
     fontSize: 11.5,
     fontWeight: '800',
   },
   tierTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
     backgroundColor: '#0F172A',
-    paddingHorizontal: 7.5,
+    paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: 6,
   },
@@ -718,10 +874,14 @@ const styles = StyleSheet.create({
   headerRightRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
+    flexShrink: 0,
   },
   renewalBadge: {
-    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+    paddingHorizontal: 7.5,
     paddingVertical: 3.5,
     borderRadius: 999,
     borderWidth: 1,
@@ -736,23 +896,36 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
+  identityLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flex: 1,
+    minWidth: 0,
+  },
   accountPrimaryTitle: {
-    fontSize: 14.5,
+    fontSize: 14,
     fontWeight: '700',
     color: THEME.textPrimary,
     flex: 1,
   },
+  datePillInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+    flexShrink: 0,
+  },
   dateExactText: {
     fontSize: 11.5,
     color: THEME.textMuted,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   channelBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5.5,
     backgroundColor: '#F8FAFC',
-    paddingHorizontal: 9,
+    paddingHorizontal: 8.5,
     paddingVertical: 6,
     borderRadius: 10,
     borderWidth: 1,
@@ -761,27 +934,39 @@ const styles = StyleSheet.create({
   platformChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 4.5,
     paddingHorizontal: 6.5,
     paddingVertical: 2.5,
     borderRadius: 6,
+    borderWidth: 1,
+    flexShrink: 0,
+  },
+  channelLogo: {
+    width: 14.5,
+    height: 14.5,
+    borderRadius: 3.5,
   },
   platformChipText: {
     fontSize: 11,
     fontWeight: '700',
   },
   routeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
     backgroundColor: '#FFFFFF',
-    paddingHorizontal: 6.5,
-    paddingVertical: 2,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: '#E2E8F0',
+    maxWidth: 145,
   },
   routeChipText: {
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
     color: THEME.textPrimary,
+    flexShrink: 1,
   },
   platformAccText: {
     fontSize: 11,
@@ -804,10 +989,18 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   miniSummaryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     backgroundColor: '#F1F5F9',
-    paddingHorizontal: 7,
+    paddingHorizontal: 6.5,
     paddingVertical: 2.5,
     borderRadius: 6,
+  },
+  miniSummaryLogo: {
+    width: 11,
+    height: 11,
+    borderRadius: 2.5,
   },
   miniSummaryText: {
     fontSize: 10.5,
@@ -822,7 +1015,7 @@ const styles = StyleSheet.create({
   expandedBody: {
     borderTopWidth: 1,
     borderTopColor: '#F1F5F9',
-    paddingHorizontal: 14,
+    paddingHorizontal: 13,
     paddingTop: 11,
     paddingBottom: 14,
     gap: 11,
@@ -855,12 +1048,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 7.5,
     borderRadius: 10,
   },
   quickRenewAccText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
   },
   servicesStack: {
@@ -878,18 +1071,37 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
+    flexWrap: 'wrap',
   },
   serviceTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    flex: 1,
+    gap: 7,
+    flexShrink: 1,
+  },
+  boundTagText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: THEME.textSecondary,
+  },
+  serviceHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   serviceBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
     paddingHorizontal: 8,
     paddingVertical: 3.5,
     borderRadius: 7,
+  },
+  serviceBadgeLogo: {
+    width: 13,
+    height: 13,
+    borderRadius: 3,
   },
   serviceBadgeText: {
     fontSize: 12,
@@ -898,11 +1110,11 @@ const styles = StyleSheet.create({
   seatDotsWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3.5,
+    gap: 3,
   },
   seatDot: {
-    width: 7,
-    height: 7,
+    width: 6.5,
+    height: 6.5,
     borderRadius: 3.5,
   },
   seatDotEmpty: {
@@ -912,14 +1124,14 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: THEME.textSecondary,
     fontWeight: '600',
-    marginLeft: 3,
+    marginLeft: 2,
   },
   addCustomerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 3.5,
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 4.5,
     borderRadius: 8,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
@@ -928,38 +1140,6 @@ const styles = StyleSheet.create({
   addCustomerText: {
     fontSize: 11.5,
     fontWeight: '700',
-  },
-  inlineConfigRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  inlineConfigLabel: {
-    fontSize: 11,
-    color: THEME.textMuted,
-    fontWeight: '600',
-  },
-  inlinePillsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 5,
-    flex: 1,
-  },
-  inlineOptionPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  inlineOptionText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: THEME.textSecondary,
-  },
-  inlineOptionTextActive: {
-    color: '#FFFFFF',
   },
   emptyCustomerHint: {
     fontSize: 11.5,
@@ -974,21 +1154,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
-    paddingHorizontal: 10,
+    paddingHorizontal: 9.5,
     paddingVertical: 8.5,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#EEF2F6',
-    gap: 8,
+    gap: 6,
   },
   customerLeft: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   customerNameLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
   },
   customerName: {
     fontSize: 13,
@@ -1014,31 +1195,45 @@ const styles = StyleSheet.create({
   customerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4.5,
+    flexShrink: 0,
   },
   customerPrice: {
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '700',
     color: THEME.textPrimary,
   },
   custUrgencyPill: {
-    paddingHorizontal: 6.5,
+    paddingHorizontal: 6,
     paddingVertical: 2.5,
     borderRadius: 6,
   },
   custUrgencyText: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '700',
   },
   plusMonthChip: {
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 6.5,
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 6,
     paddingVertical: 3.5,
     borderRadius: 6,
   },
   plusMonthText: {
     fontSize: 10.5,
     fontWeight: '700',
-    color: '#334155',
+    color: '#4F46E5',
+  },
+  offboardChip: {
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  offboardChipText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#0F766E',
   },
 });

@@ -3,6 +3,8 @@ import * as Haptics from 'expo-haptics';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Image,
+  ImageSourcePropType,
   LayoutChangeEvent,
   Platform,
   Pressable,
@@ -12,7 +14,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
-import { THEME } from '../constants/catalog';
+import { IoniconName, THEME } from '../constants/catalog';
 
 export function triggerSelectionHaptic() {
   if (Platform.OS === 'ios') {
@@ -201,10 +203,12 @@ export interface SegmentedOption<T extends string> {
   label: string;
   badge?: string | number;
   dotColor?: string;
+  logo?: ImageSourcePropType;
+  iconName?: IoniconName;
 }
 
 /**
- * 带弹簧滑块背景的分段选择器
+ * 带弹簧滑块背景与图标/Logo支持的分段选择器
  */
 export function SlidingSegmentedBar<T extends string>({
   options,
@@ -254,14 +258,15 @@ export function SlidingSegmentedBar<T extends string>({
               width: segmentWidth,
               transform: [{ translateX }],
             },
-            accentColor
-              ? { borderColor: `${accentColor}30` }
-              : undefined,
+            accentColor ? { borderColor: `${accentColor}30` } : undefined,
           ]}
         />
       )}
       {options.map((opt) => {
         const selected = opt.value === value;
+        const iconTint = selected
+          ? accentColor ?? '#0F172A'
+          : '#64748B';
         return (
           <Pressable
             key={opt.value}
@@ -273,7 +278,23 @@ export function SlidingSegmentedBar<T extends string>({
             }}
             style={[styles.segItem, compact && styles.segItemCompact]}
           >
-            {opt.dotColor ? (
+            {opt.logo ? (
+              <Image
+                source={opt.logo}
+                style={[
+                  styles.segLogo,
+                  compact && styles.segLogoCompact,
+                  { opacity: selected ? 1 : 0.72 },
+                ]}
+                resizeMode="contain"
+              />
+            ) : opt.iconName ? (
+              <Ionicons
+                name={opt.iconName}
+                size={compact ? 12.5 : 14}
+                color={iconTint}
+              />
+            ) : opt.dotColor ? (
               <View
                 style={[
                   styles.segDot,
@@ -370,12 +391,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 8,
-    paddingHorizontal: 4,
-    gap: 5,
+    paddingHorizontal: 3,
+    gap: 4.5,
     zIndex: 1,
   },
   segItemCompact: {
     paddingVertical: 6.5,
+    gap: 3.5,
+  },
+  segLogo: {
+    width: 15,
+    height: 15,
+    borderRadius: 3.5,
+  },
+  segLogoCompact: {
+    width: 13,
+    height: 13,
+    borderRadius: 3,
   },
   segDot: {
     width: 6,
@@ -383,12 +415,13 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   segLabel: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
     color: '#64748B',
+    flexShrink: 1,
   },
   segLabelCompact: {
-    fontSize: 12,
+    fontSize: 11.5,
   },
   segLabelActive: {
     color: '#0F172A',

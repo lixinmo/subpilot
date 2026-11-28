@@ -1,9 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,6 +12,7 @@ import {
 import { THEME } from '../constants/catalog';
 import { useWorkbench } from '../state/useWorkbenchStore';
 import { triggerSelectionHaptic } from './AnimatedPrimitives';
+import { SwipeableBottomSheet } from './SwipeableBottomSheet';
 
 interface CloudAccountModalProps {
   visible: boolean;
@@ -117,7 +115,10 @@ export const CloudAccountModal: React.FC<CloudAccountModalProps> = ({
         serverBaseUrl: serverUrlInput.trim(),
       });
       await pullCloudBackup();
-      setFeedback({ type: 'success', text: '已从云端拉取最新备份并更新本地数据' });
+      setFeedback({
+        type: 'success',
+        text: '已从云端拉取最新备份并更新本地数据',
+      });
     } catch (e: unknown) {
       setFeedback({
         type: 'error',
@@ -127,339 +128,298 @@ export const CloudAccountModal: React.FC<CloudAccountModalProps> = ({
   };
 
   return (
-    <Modal
+    <SwipeableBottomSheet
       visible={visible}
-      animationType="slide"
-      transparent
-      onRequestClose={onClose}
-    >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
-      >
-        <Pressable style={styles.backdrop} onPress={onClose} />
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-          <View style={styles.header}>
-            <View>
-              <Text style={styles.title}>账号与云端备份</Text>
-              <Text style={styles.subtitle}>
-                不登录默认使用本机离线存储；登录后走账号 + 云服务器同步
-              </Text>
-            </View>
-            <Pressable onPress={onClose} hitSlop={8}>
-              <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
-            </Pressable>
+      onClose={onClose}
+      maxHeightPct="88%"
+      header={
+        <View style={styles.header}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>账号与云端备份</Text>
+            <Text style={styles.subtitle}>
+              不登录默认使用本机离线存储；登录后走账号 + 云服务器同步
+            </Text>
           </View>
-
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.body}
-            keyboardShouldPersistTaps="handled"
-          >
-            {!cloudSession ? (
-              <>
-                <View style={styles.modeBannerLocal}>
-                  <Ionicons
-                    name="phone-portrait-outline"
-                    size={18}
-                    color="#0F172A"
-                  />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.modeBannerTitle}>
-                      当前：纯本地存储模式（免登录）
-                    </Text>
-                    <Text style={styles.modeBannerDesc}>
-                      所有账号与客户变更实时保存在设备本地，无需联网即可完整使用。
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.modeTabs}>
-                  {(['login', 'register'] as const).map((m) => {
-                    const active = authMode === m;
-                    return (
-                      <Pressable
-                        key={m}
-                        onPress={() => {
-                          triggerSelectionHaptic();
-                          setAuthMode(m);
-                        }}
-                        style={[
-                          styles.modeTabBtn,
-                          active && styles.modeTabBtnActive,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.modeTabText,
-                            active && styles.modeTabTextActive,
-                          ]}
-                        >
-                          {m === 'login' ? '登录云备份账号' : '注册新账号'}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>账号（邮箱 / 用户名）</Text>
-                  <TextInput
-                    value={accountInput}
-                    onChangeText={setAccountInput}
-                    placeholder="如 admin@yourdomain.com"
-                    placeholderTextColor={THEME.textMuted}
-                    autoCapitalize="none"
-                    style={styles.input}
-                  />
-                </View>
-
-                {authMode === 'register' && (
-                  <View style={styles.fieldGroup}>
-                    <Text style={styles.label}>显示昵称（选填）</Text>
-                    <TextInput
-                      value={displayNameInput}
-                      onChangeText={setDisplayNameInput}
-                      placeholder="如 店长主号"
-                      placeholderTextColor={THEME.textMuted}
-                      style={styles.input}
-                    />
-                  </View>
-                )}
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>密码</Text>
-                  <TextInput
-                    value={passwordInput}
-                    onChangeText={setPasswordInput}
-                    placeholder="输入登录密码"
-                    placeholderTextColor={THEME.textMuted}
-                    secureTextEntry
-                    style={styles.input}
-                  />
-                </View>
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>
-                    自建云服务器地址（可后续打通再填）
-                  </Text>
-                  <TextInput
-                    value={serverUrlInput}
-                    onChangeText={setServerUrlInput}
-                    placeholder="例如 https://backup.yourserver.com"
-                    placeholderTextColor={THEME.textMuted}
-                    autoCapitalize="none"
-                    style={styles.input}
-                  />
-                </View>
-
-                <Pressable
-                  disabled={syncBusy}
-                  onPress={handleAuth}
-                  style={styles.primaryBtn}
-                >
-                  <Text style={styles.primaryBtnText}>
-                    {syncBusy
-                      ? '正在连接...'
-                      : authMode === 'login'
-                      ? '登录并开启云备份通道'
-                      : '注册并登录'}
-                  </Text>
-                </Pressable>
-              </>
-            ) : (
-              <>
-                <View style={styles.loggedCard}>
-                  <View style={styles.avatarCircle}>
-                    <Ionicons name="cloud-done" size={20} color="#4F46E5" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.loggedName}>
-                      {cloudSession.displayName} ({cloudSession.emailOrUsername})
-                    </Text>
-                    <Text style={styles.loggedSub}>
-                      {cloudSession.lastSyncedAt
-                        ? `上次云同步: ${cloudSession.lastSyncedAt
-                            .slice(0, 19)
-                            .replace('T', ' ')}`
-                        : '本地已就绪 · 配置云服务器地址即可双向备份'}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.label}>云服务器 API 地址</Text>
-                  <View style={styles.urlRow}>
-                    <TextInput
-                      value={serverUrlInput}
-                      onChangeText={setServerUrlInput}
-                      placeholder="https://backup.yourserver.com"
-                      placeholderTextColor={THEME.textMuted}
-                      autoCapitalize="none"
-                      style={[styles.input, { flex: 1 }]}
-                    />
-                    <Pressable
-                      onPress={handleSaveServerUrl}
-                      style={styles.saveUrlBtn}
-                    >
-                      <Text style={styles.saveUrlBtnText}>保存</Text>
-                    </Pressable>
-                  </View>
-                </View>
-
-                <View style={styles.switchRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.switchTitle}>数据修改后自动云备份</Text>
-                    <Text style={styles.switchDesc}>
-                      开启后每次增删改本地数据时静默推送快照到云服务器
-                    </Text>
-                  </View>
-                  <Switch
-                    value={cloudConfig.autoSyncOnChange}
-                    onValueChange={(val) =>
-                      updateCloudConfig({
-                        ...cloudConfig,
-                        serverBaseUrl: serverUrlInput.trim(),
-                        autoSyncOnChange: val,
-                      })
-                    }
-                  />
-                </View>
-
-                <View style={styles.syncActionsRow}>
-                  <Pressable
-                    disabled={syncBusy}
-                    onPress={handlePush}
-                    style={styles.syncPrimaryBtn}
-                  >
-                    <Ionicons
-                      name="cloud-upload-outline"
-                      size={16}
-                      color="#FFFFFF"
-                    />
-                    <Text style={styles.syncPrimaryText}>上传备份至云端</Text>
-                  </Pressable>
-
-                  <Pressable
-                    disabled={syncBusy}
-                    onPress={handlePull}
-                    style={styles.syncSecondaryBtn}
-                  >
-                    <Ionicons
-                      name="cloud-download-outline"
-                      size={16}
-                      color={THEME.textPrimary}
-                    />
-                    <Text style={styles.syncSecondaryText}>从云端恢复</Text>
-                  </Pressable>
-                </View>
-
-                <Pressable
-                  onPress={async () => {
-                    triggerSelectionHaptic();
-                    await logoutCloud();
-                    setFeedback({
-                      type: 'info',
-                      text: '已退出账号，当前继续使用本机本地存储',
-                    });
-                  }}
-                  style={styles.logoutBtn}
-                >
-                  <Text style={styles.logoutBtnText}>
-                    退出账号（保留本地数据）
-                  </Text>
-                </Pressable>
-              </>
-            )}
-
-            {feedback && (
-              <View
-                style={[
-                  styles.feedbackBox,
-                  feedback.type === 'error'
-                    ? { backgroundColor: THEME.dangerSoft }
-                    : feedback.type === 'success'
-                    ? { backgroundColor: THEME.successSoft }
-                    : { backgroundColor: '#F1F5F9' },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.feedbackText,
-                    feedback.type === 'error'
-                      ? { color: THEME.danger }
-                      : feedback.type === 'success'
-                      ? { color: THEME.success }
-                      : { color: THEME.textSecondary },
-                  ]}
-                >
-                  {feedback.text}
+          <Pressable onPress={onClose} hitSlop={8}>
+            <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
+          </Pressable>
+        </View>
+      }
+    >
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+      >
+        {!cloudSession ? (
+          <>
+            <View style={styles.modeBannerLocal}>
+              <Ionicons
+                name="phone-portrait-outline"
+                size={18}
+                color="#0F172A"
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modeBannerTitle}>
+                  当前：纯本地存储模式（免登录）
                 </Text>
+                <Text style={styles.modeBannerDesc}>
+                  所有账号、客户与账本变更实时保存在设备本地，无需联网即可完整使用。
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.modeTabs}>
+              {(['login', 'register'] as const).map((m) => {
+                const active = authMode === m;
+                return (
+                  <Pressable
+                    key={m}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setAuthMode(m);
+                    }}
+                    style={[
+                      styles.modeTabBtn,
+                      active && styles.modeTabBtnActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.modeTabText,
+                        active && styles.modeTabTextActive,
+                      ]}
+                    >
+                      {m === 'login' ? '登录云备份账号' : '注册新账号'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>账号（邮箱 / 用户名）</Text>
+              <TextInput
+                value={accountInput}
+                onChangeText={setAccountInput}
+                placeholder="如 admin@yourdomain.com"
+                placeholderTextColor={THEME.textMuted}
+                autoCapitalize="none"
+                style={styles.input}
+              />
+            </View>
+
+            {authMode === 'register' && (
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>显示昵称（选填）</Text>
+                <TextInput
+                  value={displayNameInput}
+                  onChangeText={setDisplayNameInput}
+                  placeholder="如 店长主号"
+                  placeholderTextColor={THEME.textMuted}
+                  style={styles.input}
+                />
               </View>
             )}
 
-            {/* 底部辅助：重置演示数据 */}
-            <View style={styles.footerDivider} />
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>密码</Text>
+              <TextInput
+                value={passwordInput}
+                onChangeText={setPasswordInput}
+                placeholder="输入登录密码"
+                placeholderTextColor={THEME.textMuted}
+                secureTextEntry
+                style={styles.input}
+              />
+            </View>
+
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>
+                自建云服务器地址（可后续打通再填）
+              </Text>
+              <TextInput
+                value={serverUrlInput}
+                onChangeText={setServerUrlInput}
+                placeholder="例如 https://backup.yourserver.com"
+                placeholderTextColor={THEME.textMuted}
+                autoCapitalize="none"
+                style={styles.input}
+              />
+            </View>
+
+            <Pressable
+              disabled={syncBusy}
+              onPress={handleAuth}
+              style={styles.primaryBtn}
+            >
+              <Text style={styles.primaryBtnText}>
+                {syncBusy
+                  ? '正在连接...'
+                  : authMode === 'login'
+                  ? '登录并开启云备份通道'
+                  : '注册并登录'}
+              </Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <View style={styles.loggedCard}>
+              <View style={styles.avatarCircle}>
+                <Ionicons name="cloud-done" size={20} color="#4F46E5" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.loggedName}>
+                  {cloudSession.displayName} ({cloudSession.emailOrUsername})
+                </Text>
+                <Text style={styles.loggedSub}>
+                  {cloudSession.lastSyncedAt
+                    ? `上次云同步: ${cloudSession.lastSyncedAt
+                        .slice(0, 19)
+                        .replace('T', ' ')}`
+                    : '本地已就绪 · 配置云服务器地址即可双向备份'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>云服务器 API 地址</Text>
+              <View style={styles.urlRow}>
+                <TextInput
+                  value={serverUrlInput}
+                  onChangeText={setServerUrlInput}
+                  placeholder="https://backup.yourserver.com"
+                  placeholderTextColor={THEME.textMuted}
+                  autoCapitalize="none"
+                  style={[styles.input, { flex: 1 }]}
+                />
+                <Pressable
+                  onPress={handleSaveServerUrl}
+                  style={styles.saveUrlBtn}
+                >
+                  <Text style={styles.saveUrlBtnText}>保存</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.switchRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.switchTitle}>数据修改后自动云备份</Text>
+                <Text style={styles.switchDesc}>
+                  开启后每次增删改本地数据时静默推送快照到云服务器
+                </Text>
+              </View>
+              <Switch
+                value={cloudConfig.autoSyncOnChange}
+                onValueChange={(val) =>
+                  updateCloudConfig({
+                    ...cloudConfig,
+                    serverBaseUrl: serverUrlInput.trim(),
+                    autoSyncOnChange: val,
+                  })
+                }
+              />
+            </View>
+
+            <View style={styles.syncActionsRow}>
+              <Pressable
+                disabled={syncBusy}
+                onPress={handlePush}
+                style={styles.syncPrimaryBtn}
+              >
+                <Ionicons
+                  name="cloud-upload-outline"
+                  size={16}
+                  color="#FFFFFF"
+                />
+                <Text style={styles.syncPrimaryText}>上传备份至云端</Text>
+              </Pressable>
+
+              <Pressable
+                disabled={syncBusy}
+                onPress={handlePull}
+                style={styles.syncSecondaryBtn}
+              >
+                <Ionicons
+                  name="cloud-download-outline"
+                  size={16}
+                  color={THEME.textPrimary}
+                />
+                <Text style={styles.syncSecondaryText}>从云端恢复</Text>
+              </Pressable>
+            </View>
+
             <Pressable
               onPress={async () => {
                 triggerSelectionHaptic();
-                if (!confirmReset) {
-                  setConfirmReset(true);
-                  return;
-                }
-                await resetDemoData();
-                setConfirmReset(false);
+                await logoutCloud();
                 setFeedback({
                   type: 'info',
-                  text: '已恢复初始示例账号与客户数据',
+                  text: '已退出账号，当前继续使用本机本地存储',
                 });
               }}
-              style={styles.resetDemoBtn}
+              style={styles.logoutBtn}
             >
-              <Text style={styles.resetDemoText}>
-                {confirmReset
-                  ? '再次点击确认重置为初始示例数据'
-                  : '恢复初始演示数据（调试用）'}
-              </Text>
+              <Text style={styles.logoutBtnText}>退出账号（保留本地数据）</Text>
             </Pressable>
-          </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+          </>
+        )}
+
+        {feedback && (
+          <View
+            style={[
+              styles.feedbackBox,
+              feedback.type === 'error'
+                ? { backgroundColor: THEME.dangerSoft }
+                : feedback.type === 'success'
+                ? { backgroundColor: THEME.successSoft }
+                : { backgroundColor: '#F1F5F9' },
+            ]}
+          >
+            <Text
+              style={[
+                styles.feedbackText,
+                feedback.type === 'error'
+                  ? { color: THEME.danger }
+                  : feedback.type === 'success'
+                  ? { color: THEME.success }
+                  : { color: THEME.textSecondary },
+              ]}
+            >
+              {feedback.text}
+            </Text>
+          </View>
+        )}
+
+        <View style={styles.footerDivider} />
+        <Pressable
+          onPress={async () => {
+            triggerSelectionHaptic();
+            if (!confirmReset) {
+              setConfirmReset(true);
+              return;
+            }
+            await resetDemoData();
+            setConfirmReset(false);
+            setFeedback({
+              type: 'info',
+              text: '已恢复初始示例账号与客户数据',
+            });
+          }}
+          style={styles.resetDemoBtn}
+        >
+          <Text style={styles.resetDemoText}>
+            {confirmReset
+              ? '再次点击确认重置为初始示例数据'
+              : '恢复初始演示数据（调试用）'}
+          </Text>
+        </Pressable>
+      </ScrollView>
+    </SwipeableBottomSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-  },
-  sheet: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    maxHeight: '88%',
-    paddingHorizontal: 18,
-    paddingBottom: Platform.OS === 'ios' ? 30 : 20,
-  },
-  handle: {
-    width: 38,
-    height: 4.5,
-    borderRadius: 3,
-    backgroundColor: '#CBD5E1',
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 10,
-  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

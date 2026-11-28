@@ -7,27 +7,64 @@ import React, {
   useState,
 } from 'react';
 import { triggerSelectionHaptic } from '../components/AnimatedPrimitives';
+import {
+  PLATFORM_CATALOG,
+  PRODUCT_CATALOG,
+  SERVICE_CATALOG,
+} from '../constants/catalog';
 import { cloudBackupClient } from '../services/cloudBackupClient';
+import { fetchPublicExchangeRatesToCNY } from '../services/exchangeRateClient';
 import {
   DEFAULT_CURRENCY_SETTINGS,
+  derivePlatformAccountsFromAIAccounts,
   storageRepository,
 } from '../services/storageRepository';
 import {
   AIAccount,
+  AIProductId,
   CarSize,
   CloudBackupConfig,
   CloudUserSession,
   CurrencyCode,
   CurrencySettings,
+  CustomerArchiveRecord,
+  CustomerHistoryRecord,
+  CustomerIdentityFields,
   CustomerSubscription,
+  DashboardFinanceScope,
   FlowAccessMode,
+  LedgerEntry,
+  LedgerEntryType,
+  MainTabId,
   PaymentPlatform,
   ProductFilter,
+  SavedPlatformAccount,
   SubscriptionChannel,
   UrgencyFilter,
   ViewPerspective,
 } from '../types/models';
-import { addMonthsToDateString, generateId } from '../utils/formatters';
+import {
+  bootstrapCustomerArchivesFromExistingData,
+  extractStrongBindingKeys,
+  findMatchingArchivesByStrongKeys,
+  getCustomerDisplayName,
+  hasAnyCustomerIdentity,
+  LocalCustomerConflict,
+  MissingServiceSyncSuggestion,
+  sanitizeGoogleEmails,
+  sanitizeNotes,
+  scanCustomerDataConflicts,
+} from '../utils/customerIdentity';
+import {
+  addMonthsToDateString,
+  buildBillingPeriodsFromFirstStart,
+  formatMoney,
+  generateId,
+  getEffectiveCustomerRenewalDate,
+  inferInitialCycleStartDate,
+  isAccountBoundService,
+  toDateString,
+} from '../utils/formatters';
 
 export interface FocusedContextInfo {
   id: string;
@@ -41,45 +78,153 @@ export interface FocusedContextInfo {
 }
 
 export interface PlatformAccountSummary {
+  key: string;
   platformType: PaymentPlatform;
   platformAccount: string;
   boundChannels: SubscriptionChannel[];
   accountCount: number;
 }
 
+export interface OffboardCustomerParams {
+  accountId: string;
+  serviceId: string;
+  customerId: string;
+  mode: 'normal' | 'early';
+  offboardDate: string;
+  refundAmount: number;
+}
+
+export interface ManualLedgerDraft {
+  type: LedgerEntryType;
+  date: string;
+  amount: number;
+  currency: CurrencyCode;
+  product?: AIProductId;
+  title: string;
+  subtitle?: string;
+}
+
+export interface InteractiveBackfillPayload {
+  accountsToBackfill: {
+    accountId: string;
+    firstStartDate: string;
+  }[];
+  customersToBackfill: {
+    accountId: string;
+    serviceId: string;
+    customerId: string;
+    firstStartDate: string;
+    syncStartDateToCustomer?: boolean;
+  }[];
+}
+
+export interface CustomerArchiveUpsertDraft {
+  id?: string;
+  wechatNickname?: string;
+  wechatId?: string;
+  phone?: string;
+  notes: string[];
+  googleEmails: string[];
+}
+
+export interface UpsertCustomerArchiveSyncOption {
+  mode: 'auto_create_if_new' | 'link_and_update_archive' | 'none';
+  targetArchiveId?: string;
+  /** 若确认修改了单值信息（微信昵称/微信号/手机号），按此键值同步更新客户档案（传空串表示清空） */
+  updateSingleFields?: {
+    wechatNickname?: string;
+    wechatId?: string;
+    phone?: string;
+  };
+  /** 确认在客户档案中新增的备注 */
+  appendNotes?: string[];
+  /** 确认在客户档案中新增的谷歌号 */
+  appendGoogleEmails?: string[];
+  /** 是否同时将该客户档案更新后的单值强绑定信息同步至同客户其它服务记录 */
+  syncOtherServicesSingleFields?: boolean;
+}
+
+export type ConflictResolutionAction =
+  | { type: 'use_archive_single' }
+  | { type: 'use_service_single' }
+  | { type: 'add_to_archive_multi' }
+  | { type: 'replace_service_multi'; replacementValue?: string }
+  | { type: 'create_archive_for_service' }
+  | {
+      type: 'merge_duplicate_archives';
+      preferredWechatNickname?: string;
+      preferredWechatId?: string;
+      preferredPhone?: string;
+    };
+
 interface WorkbenchContextValue {
   isReady: boolean;
+  activeTab: MainTabId;
+  setActiveTab: (tab: MainTabId) => void;
+
   accounts: AIAccount[];
+  savedPlatformAccounts: SavedPlatformAccount[];
+  ledgerEntries: LedgerEntry[];
+  customerHistory: CustomerHistoryRecord[];
+  customerArchives: CustomerArchiveRecord[];
+  customerConflictScan: {
+    conflicts: LocalCustomerConflict[];
+    syncSuggestions: MissingServiceSyncSuggestion[];
+  };
+
   productFilter: ProductFilter;
   perspective: ViewPerspective;
   urgencyFilter: UrgencyFilter;
   focusedGroup: FocusedContextInfo | null;
   platformSummaries: PlatformAccountSummary[];
 
-  // 多币种与点击切换 RMB 显示
-  currencySettings: CurrencySettings;
-  toggleDisplayCurrency: () => void;
-  updateExchangeRates: (rates: Record<CurrencyCode, number>) => Promise<void>;
+  dashboardFinanceScope: DashboardFinanceScope;
+  toggleDashboardFinanceScope: () => void;
 
-  // Cloud & Auth (Optional)
+  currencySettings: CurrencySettings;
+  rateRefreshing: boolean;
+  toggleDisplayCurrency: () => void;
+  updateExchangeRates: (
+    rates: Record<CurrencyCode, number>,
+    meta?: {
+      lastUpdatedAt?: string;
+      rateSource?: string;
+      usePracticalChannelRate?: boolean;
+    }
+  ) => Promise<void>;
+  refreshLiveExchangeRates: (
+    usePracticalOverride?: boolean
+  ) => Promise<CurrencySettings>;
+
   cloudSession: CloudUserSession | null;
   cloudConfig: CloudBackupConfig;
   syncBusy: boolean;
 
-  // UI Filter & Linkage setters
   setProductFilter: (filter: ProductFilter) => void;
   setPerspective: (perspective: ViewPerspective) => void;
   setUrgencyFilter: (filter: UrgencyFilter) => void;
   setFocusedGroup: (info: FocusedContextInfo | null) => void;
 
-  // Account CRUD
-  upsertAccount: (
-    draft: Omit<AIAccount, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  addPlatformAccount: (
+    platformType: PaymentPlatform,
+    platformAccount: string
   ) => Promise<void>;
-  deleteAccount: (accountId: string) => Promise<void>;
+  deletePlatformAccount: (
+    platformType: PaymentPlatform,
+    platformAccount: string,
+    mode: 'delete_accounts' | 'unbind_only'
+  ) => Promise<void>;
+
+  upsertAccount: (
+    draft: Omit<AIAccount, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+    options?: { recordInitialExpense?: boolean; initialExpenseDate?: string }
+  ) => Promise<void>;
+  deleteAccount: (
+    accountId: string,
+    options?: { recordFinalExpense?: boolean }
+  ) => Promise<void>;
   quickRenewAccount: (accountId: string, months?: number) => Promise<void>;
 
-  // Service config updates
   updateServiceCarSize: (
     accountId: string,
     serviceId: string,
@@ -91,11 +236,18 @@ interface WorkbenchContextValue {
     flowMode: FlowAccessMode
   ) => Promise<void>;
 
-  // Customer CRUD
   upsertCustomer: (
     accountId: string,
     serviceId: string,
-    customer: Omit<CustomerSubscription, 'id'> & { id?: string }
+    customer: Omit<CustomerSubscription, 'id' | 'name' | 'schemaV2'> & {
+      id?: string;
+      name?: string;
+    },
+    options?: {
+      recordInitialIncome?: boolean;
+      initialIncomeDate?: string;
+      archiveSync?: UpsertCustomerArchiveSyncOption;
+    }
   ) => Promise<void>;
   deleteCustomer: (
     accountId: string,
@@ -108,8 +260,35 @@ interface WorkbenchContextValue {
     customerId: string,
     months?: number
   ) => Promise<void>;
+  offboardCustomer: (params: OffboardCustomerParams) => Promise<void>;
 
-  // Cloud & Backup operations
+  upsertCustomerArchive: (
+    draft: CustomerArchiveUpsertDraft,
+    options?: { syncSingleFieldsToServices?: boolean }
+  ) => Promise<CustomerArchiveRecord>;
+  deleteCustomerArchive: (archiveId: string) => Promise<void>;
+  mergeCustomerArchives: (
+    primaryId: string,
+    secondaryId: string,
+    preferredFields?: {
+      wechatNickname?: string;
+      wechatId?: string;
+      phone?: string;
+    }
+  ) => Promise<CustomerArchiveRecord | null>;
+  resolveLocalCustomerConflict: (
+    conflict: LocalCustomerConflict,
+    action: ConflictResolutionAction
+  ) => Promise<void>;
+  acceptAllUnmatchedMultiToArchive: () => Promise<number>;
+  applyServiceSyncSuggestions: (targetSuggestionId?: string) => Promise<number>;
+
+  addManualLedgerEntry: (draft: ManualLedgerDraft) => Promise<void>;
+  deleteLedgerEntry: (entryId: string) => Promise<void>;
+  commitInteractiveBackfill: (
+    payload: InteractiveBackfillPayload
+  ) => Promise<number>;
+
   loginOrRegisterCloud: (params: {
     mode: 'login' | 'register';
     serverBaseUrl: string;
@@ -126,14 +305,60 @@ interface WorkbenchContextValue {
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
+function normalizeCustomerIdentityDraft(
+  draft: Partial<CustomerIdentityFields & { name?: string }>
+): CustomerIdentityFields & { name: string } {
+  const wechatNickname = draft.wechatNickname?.trim() || undefined;
+  const wechatId = draft.wechatId?.trim() || undefined;
+  const phone = draft.phone?.trim() || undefined;
+  const note = draft.note?.trim() || undefined;
+  const googleList = sanitizeGoogleEmails(draft.googleEmails);
+  const googleEmails = googleList.length > 0 ? googleList : undefined;
+
+  const name = getCustomerDisplayName({
+    wechatNickname,
+    wechatId,
+    phone,
+    note,
+    googleEmails,
+    name: draft.name,
+  });
+
+  return {
+    name,
+    wechatNickname,
+    wechatId,
+    phone,
+    note,
+    googleEmails,
+  };
+}
+
 export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [isReady, setIsReady] = useState(false);
+  const [activeTab, setActiveTabState] = useState<MainTabId>('workbench');
+
   const [accounts, setAccounts] = useState<AIAccount[]>([]);
+  const [savedPlatformAccounts, setSavedPlatformAccounts] = useState<
+    SavedPlatformAccount[]
+  >([]);
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
+  const [customerHistory, setCustomerHistory] = useState<
+    CustomerHistoryRecord[]
+  >([]);
+  const [customerArchives, setCustomerArchives] = useState<
+    CustomerArchiveRecord[]
+  >([]);
+
   const [currencySettings, setCurrencySettings] = useState<CurrencySettings>(
     DEFAULT_CURRENCY_SETTINGS
   );
+  const [rateRefreshing, setRateRefreshing] = useState(false);
+  const [dashboardFinanceScope, setDashboardFinanceScope] =
+    useState<DashboardFinanceScope>('current');
+
   const [productFilter, setProductFilterState] = useState<ProductFilter>('all');
   const [perspective, setPerspectiveState] =
     useState<ViewPerspective>('by_account');
@@ -157,17 +382,33 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       const [
         loadedAccounts,
         loadedCurrency,
+        loadedLedger,
+        loadedHistory,
         loadedSession,
         loadedConfig,
       ] = await Promise.all([
         storageRepository.loadAccounts(),
         storageRepository.loadCurrencySettings(),
+        storageRepository.loadLedgerEntries(),
+        storageRepository.loadCustomerHistory(),
         storageRepository.loadCloudSession(),
         storageRepository.loadCloudConfig(),
       ]);
+      const loadedPlatforms =
+        await storageRepository.loadPlatformAccounts(loadedAccounts);
+      const loadedArchives = await storageRepository.loadCustomerArchives({
+        accounts: loadedAccounts,
+        customerHistory: loadedHistory,
+        ledgerEntries: loadedLedger,
+      });
+
       if (!mounted) return;
       setAccounts(loadedAccounts);
+      setSavedPlatformAccounts(loadedPlatforms);
       setCurrencySettings(loadedCurrency);
+      setLedgerEntries(loadedLedger);
+      setCustomerHistory(loadedHistory);
+      setCustomerArchives(loadedArchives);
       setCloudSession(loadedSession);
       setCloudConfig(loadedConfig);
       setIsReady(true);
@@ -175,6 +416,18 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     return () => {
       mounted = false;
     };
+  }, []);
+
+  const setActiveTab = useCallback((tab: MainTabId) => {
+    triggerSelectionHaptic();
+    setActiveTabState(tab);
+  }, []);
+
+  const toggleDashboardFinanceScope = useCallback(() => {
+    triggerSelectionHaptic();
+    setDashboardFinanceScope((prev) =>
+      prev === 'current' ? 'ledger' : 'current'
+    );
   }, []);
 
   const toggleDisplayCurrency = useCallback(() => {
@@ -189,22 +442,67 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, []);
 
-  const updateExchangeRates = useCallback(
-    async (rates: Record<CurrencyCode, number>) => {
-      const next: CurrencySettings = {
-        ...currencySettings,
-        ratesToCNY: { ...rates, CNY: 1 },
-      };
-      setCurrencySettings(next);
-      await storageRepository.saveCurrencySettings(next);
+  const updateExchangeRates: WorkbenchContextValue['updateExchangeRates'] =
+    useCallback(
+      async (rates, meta) => {
+        const next: CurrencySettings = {
+          ...currencySettings,
+          ratesToCNY: { ...rates, CNY: 1 },
+          usePracticalChannelRate:
+            meta?.usePracticalChannelRate !== undefined
+              ? meta.usePracticalChannelRate
+              : currencySettings.usePracticalChannelRate,
+          lastUpdatedAt: meta
+            ? meta.lastUpdatedAt
+            : currencySettings.lastUpdatedAt,
+          rateSource: meta?.rateSource ?? '手动自定义汇率',
+        };
+        setCurrencySettings(next);
+        await storageRepository.saveCurrencySettings(next);
+      },
+      [currencySettings]
+    );
+
+  const refreshLiveExchangeRates = useCallback(
+    async (usePracticalOverride?: boolean) => {
+      setRateRefreshing(true);
+      try {
+        const usePractical =
+          usePracticalOverride !== undefined
+            ? usePracticalOverride
+            : currencySettings.usePracticalChannelRate !== false;
+        const result = await fetchPublicExchangeRatesToCNY();
+        const chosenRates = usePractical
+          ? result.practicalRatesToCNY
+          : result.rawMidMarketRatesToCNY;
+        const modeTag = usePractical
+          ? '实付折算(含礼品卡与刷卡损耗)'
+          : '纯市场裸汇';
+        const next: CurrencySettings = {
+          ...currencySettings,
+          usePracticalChannelRate: usePractical,
+          ratesToCNY: chosenRates,
+          lastUpdatedAt: result.fetchedAt,
+          rateSource: `${result.source} · ${modeTag}`,
+        };
+        setCurrencySettings(next);
+        await storageRepository.saveCurrencySettings(next);
+        return next;
+      } finally {
+        setRateRefreshing(false);
+      }
     },
     [currencySettings]
   );
 
-  const persistAccounts = useCallback(
-    async (nextAccounts: AIAccount[]) => {
-      setAccounts(nextAccounts);
-      await storageRepository.saveAccounts(nextAccounts);
+  const triggerAutoCloudSync = useCallback(
+    (snapshot: {
+      nextAccounts: AIAccount[];
+      nextLedger?: LedgerEntry[];
+      nextHistory?: CustomerHistoryRecord[];
+      nextPlatforms?: SavedPlatformAccount[];
+      nextArchives?: CustomerArchiveRecord[];
+    }) => {
       if (
         cloudSession &&
         cloudConfig.autoSyncOnChange &&
@@ -214,7 +512,12 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           .pushSnapshot({
             serverBaseUrl: cloudConfig.serverBaseUrl,
             session: cloudSession,
-            accounts: nextAccounts,
+            accounts: snapshot.nextAccounts,
+            currencySettings,
+            ledgerEntries: snapshot.nextLedger ?? ledgerEntries,
+            customerHistory: snapshot.nextHistory ?? customerHistory,
+            platformAccounts: snapshot.nextPlatforms ?? savedPlatformAccounts,
+            customerArchives: snapshot.nextArchives ?? customerArchives,
           })
           .then(({ syncedAt }) => {
             const updated = { ...cloudSession, lastSyncedAt: syncedAt };
@@ -224,7 +527,57 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           .catch(() => {});
       }
     },
-    [cloudSession, cloudConfig]
+    [
+      cloudSession,
+      cloudConfig,
+      currencySettings,
+      ledgerEntries,
+      customerHistory,
+      savedPlatformAccounts,
+      customerArchives,
+    ]
+  );
+
+  const persistAccounts = useCallback(
+    async (
+      nextAccounts: AIAccount[],
+      extra?: {
+        nextPlatforms?: SavedPlatformAccount[];
+        nextLedger?: LedgerEntry[];
+        nextHistory?: CustomerHistoryRecord[];
+        nextArchives?: CustomerArchiveRecord[];
+      }
+    ) => {
+      setAccounts(nextAccounts);
+      const tasks: Promise<void>[] = [
+        storageRepository.saveAccounts(nextAccounts),
+      ];
+      if (extra?.nextPlatforms) {
+        setSavedPlatformAccounts(extra.nextPlatforms);
+        tasks.push(storageRepository.savePlatformAccounts(extra.nextPlatforms));
+      }
+      if (extra?.nextLedger) {
+        setLedgerEntries(extra.nextLedger);
+        tasks.push(storageRepository.saveLedgerEntries(extra.nextLedger));
+      }
+      if (extra?.nextHistory) {
+        setCustomerHistory(extra.nextHistory);
+        tasks.push(storageRepository.saveCustomerHistory(extra.nextHistory));
+      }
+      if (extra?.nextArchives) {
+        setCustomerArchives(extra.nextArchives);
+        tasks.push(storageRepository.saveCustomerArchives(extra.nextArchives));
+      }
+      await Promise.all(tasks);
+      triggerAutoCloudSync({
+        nextAccounts,
+        nextPlatforms: extra?.nextPlatforms,
+        nextLedger: extra?.nextLedger,
+        nextHistory: extra?.nextHistory,
+        nextArchives: extra?.nextArchives,
+      });
+    },
+    [triggerAutoCloudSync]
   );
 
   const setProductFilter = useCallback((next: ProductFilter) => {
@@ -237,60 +590,282 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     setFocusedGroup(null);
   }, []);
 
-  const upsertAccount: WorkbenchContextValue['upsertAccount'] = useCallback(
-    async (draft) => {
-      const nowIso = new Date().toISOString();
-      if (draft.id) {
-        const next = accounts.map((acc) =>
-          acc.id === draft.id
-            ? {
-                ...acc,
-                ...draft,
-                id: acc.id,
-                createdAt: acc.createdAt,
-                updatedAt: nowIso,
-              }
-            : acc
+  const addPlatformAccount = useCallback(
+    async (platformType: PaymentPlatform, platformAccount: string) => {
+      const clean = platformAccount.trim();
+      if (!clean) return;
+      const key = `${platformType}::${clean.toLowerCase()}`;
+      if (savedPlatformAccounts.some((p) => p.key === key)) return;
+      const nextPlatforms: SavedPlatformAccount[] = [
+        ...savedPlatformAccounts,
+        {
+          key,
+          platformType,
+          platformAccount: clean,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      setSavedPlatformAccounts(nextPlatforms);
+      await storageRepository.savePlatformAccounts(nextPlatforms);
+    },
+    [savedPlatformAccounts]
+  );
+
+  const deletePlatformAccount = useCallback(
+    async (
+      platformType: PaymentPlatform,
+      platformAccount: string,
+      mode: 'delete_accounts' | 'unbind_only'
+    ) => {
+      const cleanLower = platformAccount.trim().toLowerCase();
+      const targetKey = `${platformType}::${cleanLower}`;
+
+      const nextPlatforms = savedPlatformAccounts.filter(
+        (p) => p.key !== targetKey
+      );
+
+      let nextAccounts: AIAccount[];
+      if (mode === 'delete_accounts') {
+        nextAccounts = accounts.filter(
+          (a) =>
+            !(
+              a.platformType === platformType &&
+              a.platformAccount.trim().toLowerCase() === cleanLower
+            )
         );
-        await persistAccounts(next);
       } else {
+        const nowIso = new Date().toISOString();
+        nextAccounts = accounts.map((a) =>
+          a.platformType === platformType &&
+          a.platformAccount.trim().toLowerCase() === cleanLower
+            ? { ...a, platformAccount: '', updatedAt: nowIso }
+            : a
+        );
+      }
+
+      if (focusedGroup?.id === `plat_${targetKey}`) {
+        setFocusedGroup(null);
+      }
+
+      await persistAccounts(nextAccounts, { nextPlatforms });
+    },
+    [accounts, savedPlatformAccounts, focusedGroup, persistAccounts]
+  );
+
+  /**
+   * 新增/编辑 AI 账号：新建时默认立即生成首笔「使用中」成本支出账单（日期默认按到期日往前推1月）
+   */
+  const upsertAccount: WorkbenchContextValue['upsertAccount'] = useCallback(
+    async (draft, options) => {
+      const nowIso = new Date().toISOString();
+      const todayStr = toDateString(new Date());
+      const cleanPlat = draft.platformAccount.trim();
+      let nextPlatforms = savedPlatformAccounts;
+      if (cleanPlat) {
+        const pKey = `${draft.platformType}::${cleanPlat.toLowerCase()}`;
+        if (!savedPlatformAccounts.some((p) => p.key === pKey)) {
+          nextPlatforms = [
+            ...savedPlatformAccounts,
+            {
+              key: pKey,
+              platformType: draft.platformType,
+              platformAccount: cleanPlat,
+              createdAt: nowIso,
+            },
+          ];
+        }
+      }
+
+      if (draft.id) {
+        const nextAccounts = accounts.map((acc) => {
+          if (acc.id !== draft.id) return acc;
+          const renewalChanged = acc.renewalDate !== draft.renewalDate;
+          const syncedServices = draft.services.map((svc) => {
+            if (
+              renewalChanged &&
+              svc.soldUntilDate &&
+              draft.renewalDate < svc.soldUntilDate
+            ) {
+              return { ...svc, soldUntilDate: undefined };
+            }
+            return svc;
+          });
+          return {
+            ...acc,
+            ...draft,
+            services: syncedServices,
+            platformAccount: cleanPlat,
+            id: acc.id,
+            activeLedgerEntryId: acc.activeLedgerEntryId,
+            createdAt: acc.createdAt,
+            updatedAt: nowIso,
+          };
+        });
+        await persistAccounts(nextAccounts, { nextPlatforms });
+      } else {
+        const createdId = generateId('acc');
+        const shouldRecord =
+          options?.recordInitialExpense !== undefined
+            ? options.recordInitialExpense
+            : true;
+        let nextLedger: LedgerEntry[] | undefined;
+        let activeLedgerEntryId: string | undefined;
+
+        if (shouldRecord && draft.price > 0) {
+          const billDate =
+            options?.initialExpenseDate ||
+            inferInitialCycleStartDate({ expiryDate: draft.renewalDate });
+          const ledgerId = generateId('led');
+          activeLedgerEntryId = ledgerId;
+          const entry: LedgerEntry = {
+            id: ledgerId,
+            type: 'expense',
+            category: 'account_open',
+            serviceStatus:
+              draft.renewalDate <= todayStr ? 'completed' : 'in_progress',
+            date: billDate,
+            periodEndDate: draft.renewalDate,
+            createdAt: nowIso,
+            amount: draft.price,
+            originalAmount: draft.price,
+            currency: draft.currency,
+            product: draft.product,
+            accountId: createdId,
+            accountLabel: draft.alias || draft.accountEmail,
+            accountEmail: draft.accountEmail,
+            accountAlias: draft.alias,
+            tier: draft.tier,
+            platformType: draft.platformType,
+            platformAccount: cleanPlat,
+            subscriptionChannel: draft.subscriptionChannel,
+            title: `${draft.alias || draft.accountEmail} · 开号首期成本`,
+            subtitle: `${PRODUCT_CATALOG[draft.product].name} ${draft.tier} · ${billDate} → ${draft.renewalDate} (${PLATFORM_CATALOG[draft.platformType].shortLabel})`,
+          };
+          nextLedger = [entry, ...ledgerEntries];
+        }
+
         const created: AIAccount = {
           ...draft,
-          id: generateId('acc'),
+          platformAccount: cleanPlat,
+          id: createdId,
+          activeLedgerEntryId,
           createdAt: nowIso,
           updatedAt: nowIso,
         };
-        await persistAccounts([created, ...accounts]);
+
+        await persistAccounts([created, ...accounts], {
+          nextPlatforms,
+          nextLedger,
+        });
       }
     },
-    [accounts, persistAccounts]
+    [accounts, savedPlatformAccounts, ledgerEntries, persistAccounts]
   );
 
-  const deleteAccount = useCallback(
-    async (accountId: string) => {
-      const next = accounts.filter((a) => a.id !== accountId);
+  const deleteAccount: WorkbenchContextValue['deleteAccount'] = useCallback(
+    async (accountId, options) => {
+      const target = accounts.find((a) => a.id === accountId);
+      const nextAccounts = accounts.filter((a) => a.id !== accountId);
       if (focusedGroup?.id === accountId) {
         setFocusedGroup(null);
       }
-      await persistAccounts(next);
+
+      let nextLedger: LedgerEntry[] | undefined;
+      if (target?.activeLedgerEntryId) {
+        nextLedger = ledgerEntries.map((e) =>
+          e.id === target.activeLedgerEntryId && e.serviceStatus === 'in_progress'
+            ? { ...e, serviceStatus: 'completed' }
+            : e
+        );
+      } else if (target && options?.recordFinalExpense && target.price > 0) {
+        const nowIso = new Date().toISOString();
+        const entry: LedgerEntry = {
+          id: generateId('led'),
+          type: 'expense',
+          category: 'manual_expense',
+          serviceStatus: 'completed',
+          date: toDateString(new Date()),
+          createdAt: nowIso,
+          amount: target.price,
+          currency: target.currency,
+          product: target.product,
+          accountId: target.id,
+          accountLabel: target.alias || target.accountEmail,
+          title: `${target.alias || target.accountEmail} · 账号结算成本`,
+          subtitle: `${PRODUCT_CATALOG[target.product].name} ${target.tier}`,
+        };
+        nextLedger = [entry, ...ledgerEntries];
+      }
+
+      await persistAccounts(nextAccounts, { nextLedger });
     },
-    [accounts, focusedGroup, persistAccounts]
+    [accounts, focusedGroup, ledgerEntries, persistAccounts]
   );
 
+  /**
+   * 账号顺延 +1月：将上一期账单结转为「已完结」，并生成新一期「使用中」成本支出账单
+   */
   const quickRenewAccount = useCallback(
     async (accountId: string, months = 1) => {
-      const next = accounts.map((acc) =>
+      const target = accounts.find((a) => a.id === accountId);
+      if (!target) return;
+
+      const nowIso = new Date().toISOString();
+      const todayStr = toDateString(new Date());
+      const oldDate = target.renewalDate;
+      const entryDate = oldDate && oldDate < todayStr ? oldDate : todayStr;
+      const nextRenewalDate = addMonthsToDateString(oldDate, months);
+      const newLedgerId = generateId('led');
+
+      const nextAccounts = accounts.map((acc) =>
         acc.id === accountId
           ? {
               ...acc,
-              renewalDate: addMonthsToDateString(acc.renewalDate, months),
-              updatedAt: new Date().toISOString(),
+              renewalDate: nextRenewalDate,
+              activeLedgerEntryId: newLedgerId,
+              updatedAt: nowIso,
             }
           : acc
       );
-      await persistAccounts(next);
+
+      const updatedPrevLedger = ledgerEntries.map((e) =>
+        target.activeLedgerEntryId &&
+        e.id === target.activeLedgerEntryId &&
+        e.serviceStatus === 'in_progress'
+          ? { ...e, serviceStatus: 'completed' as const }
+          : e
+      );
+
+      const expenseEntry: LedgerEntry = {
+        id: newLedgerId,
+        type: 'expense',
+        category: 'account_renew',
+        serviceStatus:
+          nextRenewalDate <= todayStr ? 'completed' : 'in_progress',
+        date: entryDate,
+        periodEndDate: nextRenewalDate,
+        createdAt: nowIso,
+        amount: Number((target.price * months).toFixed(2)),
+        originalAmount: Number((target.price * months).toFixed(2)),
+        currency: target.currency,
+        product: target.product,
+        accountId: target.id,
+        accountLabel: target.alias || target.accountEmail,
+        accountEmail: target.accountEmail,
+        accountAlias: target.alias,
+        tier: target.tier,
+        platformType: target.platformType,
+        platformAccount: target.platformAccount,
+        subscriptionChannel: target.subscriptionChannel,
+        title: `${target.alias || target.accountEmail} · 账号顺延+${months}月`,
+        subtitle: `${PRODUCT_CATALOG[target.product].name} ${target.tier} · ${oldDate} → ${nextRenewalDate} (${PLATFORM_CATALOG[target.platformType].shortLabel})`,
+      };
+
+      await persistAccounts(nextAccounts, {
+        nextLedger: [expenseEntry, ...updatedPrevLedger],
+      });
     },
-    [accounts, persistAccounts]
+    [accounts, ledgerEntries, persistAccounts]
   );
 
   const updateServiceCarSize = useCallback(
@@ -327,8 +902,301 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     [accounts, persistAccounts]
   );
 
+  /**
+   * 新增/编辑客户：
+   * - 新增时默认立即写入一笔「服务中（未完结）」当期收款账单
+   * - 原子维护客户档案（新客户自动建档；老客户关联 archiveId 并按确认项同步微信号/手机号/多条备注/多个谷歌号）
+   */
   const upsertCustomer: WorkbenchContextValue['upsertCustomer'] = useCallback(
-    async (accountId, serviceId, customerDraft) => {
+    async (accountId, serviceId, customerDraft, options) => {
+      const identity = normalizeCustomerIdentityDraft(customerDraft);
+      const cleanStart = customerDraft.startDate?.trim() || undefined;
+      const nowIso = new Date().toISOString();
+      const todayStr = toDateString(new Date());
+
+      const targetAcc = accounts.find((a) => a.id === accountId);
+      const targetSvc = targetAcc?.services.find((s) => s.id === serviceId);
+
+      // 处理客户档案关联与同步
+      const syncOpt = options?.archiveSync ?? { mode: 'auto_create_if_new' };
+      let resolvedArchiveId = customerDraft.archiveId;
+      let nextArchives: CustomerArchiveRecord[] | undefined;
+      let syncedSingleOverride: {
+        archiveId: string;
+        wechatNickname?: string;
+        wechatId?: string;
+        phone?: string;
+      } | null = null;
+
+      if (
+        syncOpt.mode === 'link_and_update_archive' &&
+        syncOpt.targetArchiveId
+      ) {
+        const targetArch = customerArchives.find(
+          (a) => a.id === syncOpt.targetArchiveId
+        );
+        if (targetArch) {
+          resolvedArchiveId = targetArch.id;
+          const nextNick =
+            syncOpt.updateSingleFields?.wechatNickname !== undefined
+              ? syncOpt.updateSingleFields.wechatNickname.trim() || undefined
+              : targetArch.wechatNickname || identity.wechatNickname;
+          const nextWx =
+            syncOpt.updateSingleFields?.wechatId !== undefined
+              ? syncOpt.updateSingleFields.wechatId.trim() || undefined
+              : targetArch.wechatId || identity.wechatId;
+          const nextPh =
+            syncOpt.updateSingleFields?.phone !== undefined
+              ? syncOpt.updateSingleFields.phone.trim() || undefined
+              : targetArch.phone || identity.phone;
+          const nextNotes = sanitizeNotes([
+            ...targetArch.notes,
+            ...(syncOpt.appendNotes ?? []),
+          ]);
+          const nextEmails = sanitizeGoogleEmails([
+            ...targetArch.googleEmails,
+            ...(syncOpt.appendGoogleEmails ?? []),
+          ]);
+
+          const updatedArch: CustomerArchiveRecord = {
+            ...targetArch,
+            wechatNickname: nextNick,
+            wechatId: nextWx,
+            phone: nextPh,
+            notes: nextNotes,
+            googleEmails: nextEmails,
+            updatedAt: nowIso,
+          };
+          nextArchives = customerArchives.map((a) =>
+            a.id === targetArch.id ? updatedArch : a
+          );
+
+          if (syncOpt.syncOtherServicesSingleFields) {
+            syncedSingleOverride = {
+              archiveId: targetArch.id,
+              wechatNickname: nextNick,
+              wechatId: nextWx,
+              phone: nextPh,
+            };
+          }
+        }
+      } else if (syncOpt.mode === 'auto_create_if_new') {
+        const matched = findMatchingArchivesByStrongKeys(
+          identity,
+          customerArchives
+        );
+        if (matched.length > 0) {
+          const hit = matched[0];
+          resolvedArchiveId = hit.id;
+          // 自动补全档案中原本为空的昵称（不覆盖已有强绑定或新增未确认项）
+          if (!hit.wechatNickname && identity.wechatNickname) {
+            nextArchives = customerArchives.map((a) =>
+              a.id === hit.id
+                ? {
+                    ...a,
+                    wechatNickname: identity.wechatNickname,
+                    updatedAt: nowIso,
+                  }
+                : a
+            );
+          }
+        } else if (hasAnyCustomerIdentity(identity)) {
+          const newArchId = generateId('arch');
+          resolvedArchiveId = newArchId;
+          const createdArch: CustomerArchiveRecord = {
+            id: newArchId,
+            wechatNickname: identity.wechatNickname,
+            wechatId: identity.wechatId,
+            phone: identity.phone,
+            notes: identity.note ? [identity.note] : [],
+            googleEmails: identity.googleEmails ?? [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          nextArchives = [createdArch, ...customerArchives];
+        }
+      }
+
+      let nextLedger: LedgerEntry[] | undefined;
+      const createdCustId = customerDraft.id || generateId('cust');
+      let newActiveLedgerId: string | undefined;
+
+      if (!customerDraft.id && targetAcc && targetSvc) {
+        const shouldRecord =
+          options?.recordInitialIncome !== undefined
+            ? options.recordInitialIncome
+            : true;
+        if (shouldRecord && customerDraft.price > 0) {
+          const bound = isAccountBoundService(targetSvc.type);
+          const effExpiry = bound
+            ? targetAcc.renewalDate
+            : customerDraft.renewalDate;
+          const billDate =
+            options?.initialIncomeDate ||
+            inferInitialCycleStartDate({
+              startDate: cleanStart,
+              expiryDate: effExpiry,
+              isAccountBound: bound,
+            });
+          const ledgerId = generateId('led');
+          newActiveLedgerId = ledgerId;
+          const svcMeta = SERVICE_CATALOG[targetSvc.type];
+
+          const entry: LedgerEntry = {
+            id: ledgerId,
+            type: 'income',
+            category: 'customer_onboard',
+            serviceStatus: effExpiry <= todayStr ? 'completed' : 'in_progress',
+            date: billDate,
+            periodEndDate: effExpiry,
+            createdAt: nowIso,
+            amount: Number(customerDraft.price.toFixed(2)),
+            originalAmount: Number(customerDraft.price.toFixed(2)),
+            currency: customerDraft.currency,
+            product: targetAcc.product,
+            accountId: targetAcc.id,
+            accountLabel: targetAcc.alias || targetAcc.accountEmail,
+            accountEmail: targetAcc.accountEmail,
+            accountAlias: targetAcc.alias,
+            tier: targetAcc.tier,
+            platformType: targetAcc.platformType,
+            platformAccount: targetAcc.platformAccount,
+            subscriptionChannel: targetAcc.subscriptionChannel,
+            serviceType: targetSvc.type,
+            customerId: createdCustId,
+            archiveId: resolvedArchiveId,
+            customerSnapshot: {
+              wechatNickname: identity.wechatNickname,
+              wechatId: identity.wechatId,
+              phone: identity.phone,
+              note: identity.note,
+              googleEmails: identity.googleEmails,
+            },
+            title: `${identity.name} · 上车收款`,
+            subtitle: `${svcMeta.name} · ${billDate} → ${effExpiry} (${targetAcc.alias || targetAcc.accountEmail})`,
+          };
+          nextLedger = [entry, ...ledgerEntries];
+        }
+      } else if (customerDraft.id && customerDraft.activeLedgerEntryId) {
+        nextLedger = ledgerEntries.map((e) =>
+          e.id === customerDraft.activeLedgerEntryId
+            ? {
+                ...e,
+                archiveId: resolvedArchiveId,
+                customerSnapshot: {
+                  wechatNickname: identity.wechatNickname,
+                  wechatId: identity.wechatId,
+                  phone: identity.phone,
+                  note: identity.note,
+                  googleEmails: identity.googleEmails,
+                },
+              }
+            : e
+        );
+      }
+
+      const targetOldKeys = syncedSingleOverride
+        ? new Set(
+            extractStrongBindingKeys(
+              customerArchives.find((a) => a.id === syncedSingleOverride!.archiveId)
+            )
+          )
+        : null;
+
+      const nextAccounts = accounts.map((acc) => {
+        const isTargetAcc = acc.id === accountId;
+        if (!isTargetAcc && !syncedSingleOverride) return acc;
+
+        let changedInAcc = isTargetAcc;
+        const nextServices = acc.services.map((svc) => {
+          const isTargetSvc = isTargetAcc && svc.id === serviceId;
+          if (isTargetSvc) {
+            if (customerDraft.id) {
+              return {
+                ...svc,
+                customers: svc.customers.map((c) =>
+                  c.id === customerDraft.id
+                    ? {
+                        ...c,
+                        ...customerDraft,
+                        ...identity,
+                        archiveId: resolvedArchiveId,
+                        startDate: cleanStart,
+                        id: c.id,
+                        activeLedgerEntryId: c.activeLedgerEntryId,
+                        schemaV2: true,
+                      }
+                    : c
+                ),
+              };
+            }
+            const created: CustomerSubscription = {
+              ...customerDraft,
+              ...identity,
+              archiveId: resolvedArchiveId,
+              startDate: cleanStart,
+              id: createdCustId,
+              activeLedgerEntryId: newActiveLedgerId,
+              schemaV2: true,
+            };
+            return {
+              ...svc,
+              soldUntilDate: isAccountBoundService(svc.type)
+                ? acc.renewalDate
+                : svc.soldUntilDate,
+              customers: [...svc.customers, created],
+            };
+          }
+
+          if (syncedSingleOverride) {
+            const updatedCusts = svc.customers.map((c) => {
+              const belongs =
+                c.archiveId === syncedSingleOverride!.archiveId ||
+                (targetOldKeys &&
+                  extractStrongBindingKeys(c).some((k) => targetOldKeys.has(k)));
+              if (!belongs) return c;
+              changedInAcc = true;
+              const merged = normalizeCustomerIdentityDraft({
+                wechatNickname: syncedSingleOverride!.wechatNickname,
+                wechatId: syncedSingleOverride!.wechatId,
+                phone: syncedSingleOverride!.phone,
+                note: c.note,
+                googleEmails: c.googleEmails,
+              });
+              return {
+                ...c,
+                ...merged,
+                archiveId: syncedSingleOverride!.archiveId,
+                schemaV2: true,
+              };
+            });
+            return { ...svc, customers: updatedCusts };
+          }
+
+          return svc;
+        });
+
+        return changedInAcc
+          ? { ...acc, updatedAt: nowIso, services: nextServices }
+          : acc;
+      });
+
+      await persistAccounts(nextAccounts, { nextLedger, nextArchives });
+    },
+    [accounts, ledgerEntries, customerArchives, persistAccounts]
+  );
+
+  const deleteCustomer = useCallback(
+    async (accountId: string, serviceId: string, customerId: string) => {
+      const targetAcc = accounts.find((a) => a.id === accountId);
+      const targetSvc = targetAcc?.services.find((s) => s.id === serviceId);
+      const targetCust = targetSvc?.customers.find((c) => c.id === customerId);
+
+      // 误录直接移除（不记账）：若带有刚创建的 activeLedgerEntryId，一并移除该笔误录预收单
+      const nextLedger = targetCust?.activeLedgerEntryId
+        ? ledgerEntries.filter((e) => e.id !== targetCust.activeLedgerEntryId)
+        : undefined;
+
       const next = accounts.map((acc) => {
         if (acc.id !== accountId) return acc;
         return {
@@ -336,54 +1204,32 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           updatedAt: new Date().toISOString(),
           services: acc.services.map((svc) => {
             if (svc.id !== serviceId) return svc;
-            if (customerDraft.id) {
-              return {
-                ...svc,
-                customers: svc.customers.map((c) =>
-                  c.id === customerDraft.id
-                    ? { ...customerDraft, id: c.id }
-                    : c
-                ),
-              };
-            }
-            const created: CustomerSubscription = {
-              ...customerDraft,
-              id: generateId('cust'),
-            };
+            const remaining = svc.customers.filter((c) => c.id !== customerId);
+            const hasOffboardedThisCycle = customerHistory.some(
+              (h) =>
+                h.accountId === acc.id &&
+                h.serviceType === svc.type &&
+                h.plannedExpiryDate === acc.renewalDate
+            );
             return {
               ...svc,
-              customers: [...svc.customers, created],
+              soldUntilDate:
+                remaining.length === 0 && !hasOffboardedThisCycle
+                  ? undefined
+                  : svc.soldUntilDate,
+              customers: remaining,
             };
           }),
         };
       });
-      await persistAccounts(next);
+      await persistAccounts(next, { nextLedger });
     },
-    [accounts, persistAccounts]
+    [accounts, ledgerEntries, customerHistory, persistAccounts]
   );
 
-  const deleteCustomer = useCallback(
-    async (accountId: string, serviceId: string, customerId: string) => {
-      const next = accounts.map((acc) => {
-        if (acc.id !== accountId) return acc;
-        return {
-          ...acc,
-          updatedAt: new Date().toISOString(),
-          services: acc.services.map((svc) =>
-            svc.id === serviceId
-              ? {
-                  ...svc,
-                  customers: svc.customers.filter((c) => c.id !== customerId),
-                }
-              : svc
-          ),
-        };
-      });
-      await persistAccounts(next);
-    },
-    [accounts, persistAccounts]
-  );
-
+  /**
+   * 客户 +1月续费：将上一期「服务中」账单结转为「已完结」，并新增下一期「服务中」收款账单
+   */
   const quickRenewCustomer = useCallback(
     async (
       accountId: string,
@@ -391,11 +1237,34 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       customerId: string,
       months = 1
     ) => {
-      const next = accounts.map((acc) => {
+      const targetAcc = accounts.find((a) => a.id === accountId);
+      const targetSvc = targetAcc?.services.find((s) => s.id === serviceId);
+      const targetCust = targetSvc?.customers.find((c) => c.id === customerId);
+      if (!targetAcc || !targetSvc || !targetCust) return;
+
+      const nowIso = new Date().toISOString();
+      const todayStr = toDateString(new Date());
+      const bound = isAccountBoundService(targetSvc.type);
+      const oldEffectiveDate = getEffectiveCustomerRenewalDate(
+        targetCust,
+        targetSvc.type,
+        targetAcc.renewalDate
+      );
+      const entryDate =
+        oldEffectiveDate && oldEffectiveDate < todayStr
+          ? oldEffectiveDate
+          : todayStr;
+
+      const nextRenewalDate = bound
+        ? targetAcc.renewalDate
+        : addMonthsToDateString(targetCust.renewalDate, months);
+      const newLedgerId = generateId('led');
+
+      const nextAccounts = accounts.map((acc) => {
         if (acc.id !== accountId) return acc;
         return {
           ...acc,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
           services: acc.services.map((svc) =>
             svc.id === serviceId
               ? {
@@ -404,10 +1273,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
                     c.id === customerId
                       ? {
                           ...c,
-                          renewalDate: addMonthsToDateString(
-                            c.renewalDate,
-                            months
-                          ),
+                          renewalDate: nextRenewalDate,
+                          activeLedgerEntryId: newLedgerId,
                         }
                       : c
                   ),
@@ -416,9 +1283,1061 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           ),
         };
       });
-      await persistAccounts(next);
+
+      const updatedPrevLedger = ledgerEntries.map((e) =>
+        targetCust.activeLedgerEntryId &&
+        e.id === targetCust.activeLedgerEntryId &&
+        e.serviceStatus === 'in_progress'
+          ? { ...e, serviceStatus: 'completed' as const }
+          : e
+      );
+
+      const custName = getCustomerDisplayName(targetCust);
+      const svcMeta = SERVICE_CATALOG[targetSvc.type];
+      const periodNote = bound
+        ? `${svcMeta.name} · 归属 ${targetAcc.alias || targetAcc.accountEmail}`
+        : `${svcMeta.name} · ${targetCust.renewalDate} → ${nextRenewalDate}`;
+
+      const amt = Number((targetCust.price * months).toFixed(2));
+      const incomeEntry: LedgerEntry = {
+        id: newLedgerId,
+        type: 'income',
+        category: 'customer_renew',
+        serviceStatus:
+          nextRenewalDate <= todayStr ? 'completed' : 'in_progress',
+        date: entryDate,
+        periodEndDate: nextRenewalDate,
+        createdAt: nowIso,
+        amount: amt,
+        originalAmount: amt,
+        currency: targetCust.currency,
+        product: targetAcc.product,
+        accountId: targetAcc.id,
+        accountLabel: targetAcc.alias || targetAcc.accountEmail,
+        accountEmail: targetAcc.accountEmail,
+        accountAlias: targetAcc.alias,
+        tier: targetAcc.tier,
+        platformType: targetAcc.platformType,
+        platformAccount: targetAcc.platformAccount,
+        subscriptionChannel: targetAcc.subscriptionChannel,
+        serviceType: targetSvc.type,
+        customerId: targetCust.id,
+        customerSnapshot: {
+          wechatNickname: targetCust.wechatNickname,
+          wechatId: targetCust.wechatId,
+          phone: targetCust.phone,
+          note: targetCust.note,
+          googleEmails: targetCust.googleEmails,
+        },
+        title: `${custName} · 续费+${months}月`,
+        subtitle: periodNote,
+      };
+
+      await persistAccounts(nextAccounts, {
+        nextLedger: [incomeEntry, ...updatedPrevLedger],
+      });
     },
-    [accounts, persistAccounts]
+    [accounts, ledgerEntries, persistAccounts]
+  );
+
+  /**
+   * 客户下车：
+   * - 若已有本期「服务中」账单：
+   *   · 正常到期下车：直接将原账单改为「已完结」，不重复记账
+   *   · 提前下车退费：直接在原来的那笔账单中附加「退费 -xx」，并将实收净额更新为 原价 - 退费
+   * - 若为尚未补账的旧存量客户（无原账单）：自动补建该笔完结/退费账单，确保不漏账
+   */
+  const offboardCustomer = useCallback(
+    async (params: OffboardCustomerParams) => {
+      const targetAcc = accounts.find((a) => a.id === params.accountId);
+      const targetSvc = targetAcc?.services.find(
+        (s) => s.id === params.serviceId
+      );
+      const targetCust = targetSvc?.customers.find(
+        (c) => c.id === params.customerId
+      );
+      if (!targetAcc || !targetSvc || !targetCust) return;
+
+      const nowIso = new Date().toISOString();
+      const bound = isAccountBoundService(targetSvc.type);
+      const plannedExpiry = getEffectiveCustomerRenewalDate(
+        targetCust,
+        targetSvc.type,
+        targetAcc.renewalDate
+      );
+      const safeRefund =
+        params.mode === 'early'
+          ? Math.max(0, Number(params.refundAmount.toFixed(2)))
+          : 0;
+      const netPrice = Math.max(
+        0,
+        Number((targetCust.price - safeRefund).toFixed(2))
+      );
+      // colab / Flow 下车时，服务截止日直接按点击下车那天记录（未下车时默认才是订阅刷新日）
+      const effectiveEndDate = bound
+        ? params.offboardDate
+        : params.mode === 'early'
+        ? params.offboardDate
+        : plannedExpiry;
+
+      const custName = getCustomerDisplayName(targetCust);
+      const svcMeta = SERVICE_CATALOG[targetSvc.type];
+
+      const existingIdx = targetCust.activeLedgerEntryId
+        ? ledgerEntries.findIndex(
+            (e) => e.id === targetCust.activeLedgerEntryId
+          )
+        : -1;
+
+      let nextLedger: LedgerEntry[];
+      let linkedLedgerId: string;
+
+      if (existingIdx >= 0) {
+        const existing = ledgerEntries[existingIdx];
+        linkedLedgerId = existing.id;
+        const origAmt = existing.originalAmount ?? existing.amount;
+        const updatedAmt =
+          params.mode === 'early'
+            ? Math.max(0, Number((origAmt - safeRefund).toFixed(2)))
+            : origAmt;
+
+        const updatedEntry: LedgerEntry = {
+          ...existing,
+          serviceStatus:
+            params.mode === 'early' ? 'early_ended' : 'completed',
+          originalAmount: origAmt,
+          refundAmount: params.mode === 'early' ? safeRefund : 0,
+          refundDate:
+            params.mode === 'early' ? params.offboardDate : undefined,
+          amount: updatedAmt,
+          periodEndDate: effectiveEndDate,
+          subtitle: `${svcMeta.name} · ${existing.date} → ${effectiveEndDate} (${targetAcc.alias || targetAcc.accountEmail})`,
+        };
+
+        nextLedger = ledgerEntries.map((item, idx) =>
+          idx === existingIdx ? updatedEntry : item
+        );
+      } else {
+        // 兼容尚未执行补账的旧版在车客户
+        linkedLedgerId = generateId('led');
+        const fallbackBillDate = inferInitialCycleStartDate({
+          startDate: targetCust.startDate,
+          expiryDate: plannedExpiry,
+          isAccountBound: isAccountBoundService(targetSvc.type),
+        });
+        const fallbackEntry: LedgerEntry = {
+          id: linkedLedgerId,
+          type: 'income',
+          category:
+            params.mode === 'normal'
+              ? 'customer_offboard_normal'
+              : 'customer_offboard_early',
+          serviceStatus:
+            params.mode === 'early' ? 'early_ended' : 'completed',
+          date: fallbackBillDate,
+          periodEndDate: effectiveEndDate,
+          createdAt: nowIso,
+          amount: netPrice,
+          originalAmount: targetCust.price,
+          refundAmount: params.mode === 'early' ? safeRefund : 0,
+          refundDate:
+            params.mode === 'early' ? params.offboardDate : undefined,
+          currency: targetCust.currency,
+          product: targetAcc.product,
+          accountId: targetAcc.id,
+          accountLabel: targetAcc.alias || targetAcc.accountEmail,
+          accountEmail: targetAcc.accountEmail,
+          accountAlias: targetAcc.alias,
+          tier: targetAcc.tier,
+          platformType: targetAcc.platformType,
+          platformAccount: targetAcc.platformAccount,
+          subscriptionChannel: targetAcc.subscriptionChannel,
+          serviceType: targetSvc.type,
+          customerId: targetCust.id,
+          customerSnapshot: {
+            wechatNickname: targetCust.wechatNickname,
+            wechatId: targetCust.wechatId,
+            phone: targetCust.phone,
+            note: targetCust.note,
+            googleEmails: targetCust.googleEmails,
+          },
+          title: `${custName} · 上车收款`,
+          subtitle: `${svcMeta.name} · ${targetAcc.alias || targetAcc.accountEmail}`,
+        };
+        nextLedger = [fallbackEntry, ...ledgerEntries];
+      }
+
+      const historyRec: CustomerHistoryRecord = {
+        id: generateId('hist'),
+        originalCustomerId: targetCust.id,
+        archiveId: targetCust.archiveId,
+        name: custName,
+        wechatNickname: targetCust.wechatNickname,
+        wechatId: targetCust.wechatId,
+        phone: targetCust.phone,
+        note: targetCust.note,
+        googleEmails: targetCust.googleEmails,
+        product: targetAcc.product,
+        accountId: targetAcc.id,
+        accountEmail: targetAcc.accountEmail,
+        accountAlias: targetAcc.alias,
+        serviceType: targetSvc.type,
+        flowMode: targetCust.flowMode ?? targetSvc.flowMode,
+        startDate: targetCust.startDate,
+        plannedExpiryDate: plannedExpiry,
+        offboardDate: params.offboardDate,
+        effectiveEndDate,
+        offboardMode: params.mode,
+        originalPrice: targetCust.price,
+        refundAmount: safeRefund,
+        netPrice,
+        currency: targetCust.currency,
+        ledgerEntryId: linkedLedgerId,
+        createdAt: nowIso,
+      };
+
+      const nextAccounts = accounts.map((acc) => {
+        if (acc.id !== params.accountId) return acc;
+        return {
+          ...acc,
+          updatedAt: nowIso,
+          services: acc.services.map((svc) =>
+            svc.id === params.serviceId
+              ? {
+                  ...svc,
+                  // colab / Flow 在本订阅周期内已售出下车，在下一个订阅刷新日到来前不再提醒空位
+                  soldUntilDate: bound
+                    ? acc.renewalDate
+                    : svc.soldUntilDate,
+                  customers: svc.customers.filter(
+                    (c) => c.id !== params.customerId
+                  ),
+                }
+              : svc
+          ),
+        };
+      });
+
+      await persistAccounts(nextAccounts, {
+        nextLedger,
+        nextHistory: [historyRec, ...customerHistory],
+      });
+    },
+    [accounts, ledgerEntries, customerHistory, persistAccounts]
+  );
+
+  /**
+   * 客户档案维系：补充/修改/新建客户档案，并可选同步更新在车及历史服务的单值身份字段
+   */
+  const upsertCustomerArchive: WorkbenchContextValue['upsertCustomerArchive'] =
+    useCallback(
+      async (draft, options) => {
+        const nowIso = new Date().toISOString();
+        const cleanNick = draft.wechatNickname?.trim() || undefined;
+        const cleanWx = draft.wechatId?.trim() || undefined;
+        const cleanPh = draft.phone?.trim() || undefined;
+        const cleanNotes = sanitizeNotes(draft.notes);
+        const cleanEmails = sanitizeGoogleEmails(draft.googleEmails);
+
+        if (draft.id) {
+          const prevArch = customerArchives.find((a) => a.id === draft.id);
+          const updated: CustomerArchiveRecord = {
+            id: draft.id,
+            wechatNickname: cleanNick,
+            wechatId: cleanWx,
+            phone: cleanPh,
+            notes: cleanNotes,
+            googleEmails: cleanEmails,
+            createdAt: prevArch?.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+
+          const nextArchives = customerArchives.map((a) =>
+            a.id === draft.id ? updated : a
+          );
+
+          if (options?.syncSingleFieldsToServices) {
+            const matchKeys = new Set([
+              ...extractStrongBindingKeys(prevArch),
+              ...extractStrongBindingKeys(updated),
+            ]);
+
+            const nextAccounts = accounts.map((acc) => ({
+              ...acc,
+              updatedAt: nowIso,
+              services: acc.services.map((svc) => ({
+                ...svc,
+                customers: svc.customers.map((c) => {
+                  const belongs =
+                    c.archiveId === updated.id ||
+                    extractStrongBindingKeys(c).some((k) => matchKeys.has(k));
+                  if (!belongs) return c;
+                  const merged = normalizeCustomerIdentityDraft({
+                    wechatNickname: cleanNick,
+                    wechatId: cleanWx,
+                    phone: cleanPh,
+                    note: c.note,
+                    googleEmails: c.googleEmails,
+                  });
+                  return {
+                    ...c,
+                    ...merged,
+                    archiveId: updated.id,
+                    schemaV2: true,
+                  };
+                }),
+              })),
+            }));
+
+            const nextHistory = customerHistory.map((h) => {
+              const belongs =
+                h.archiveId === updated.id ||
+                extractStrongBindingKeys(h).some((k) => matchKeys.has(k));
+              if (!belongs) return h;
+              const merged = normalizeCustomerIdentityDraft({
+                wechatNickname: cleanNick,
+                wechatId: cleanWx,
+                phone: cleanPh,
+                note: h.note,
+                googleEmails: h.googleEmails,
+              });
+              return {
+                ...h,
+                ...merged,
+                archiveId: updated.id,
+              };
+            });
+
+            await persistAccounts(nextAccounts, {
+              nextArchives,
+              nextHistory,
+            });
+          } else {
+            setCustomerArchives(nextArchives);
+            await storageRepository.saveCustomerArchives(nextArchives);
+            triggerAutoCloudSync({ nextAccounts: accounts, nextArchives });
+          }
+          return updated;
+        }
+
+        const created: CustomerArchiveRecord = {
+          id: generateId('arch'),
+          wechatNickname: cleanNick,
+          wechatId: cleanWx,
+          phone: cleanPh,
+          notes: cleanNotes,
+          googleEmails: cleanEmails,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const nextArchives = [created, ...customerArchives];
+        setCustomerArchives(nextArchives);
+        await storageRepository.saveCustomerArchives(nextArchives);
+        triggerAutoCloudSync({ nextAccounts: accounts, nextArchives });
+        return created;
+      },
+      [
+        accounts,
+        customerArchives,
+        customerHistory,
+        persistAccounts,
+        triggerAutoCloudSync,
+      ]
+    );
+
+  const deleteCustomerArchive = useCallback(
+    async (archiveId: string) => {
+      const nextArchives = customerArchives.filter((a) => a.id !== archiveId);
+      const nextAccounts = accounts.map((acc) => ({
+        ...acc,
+        services: acc.services.map((svc) => ({
+          ...svc,
+          customers: svc.customers.map((c) =>
+            c.archiveId === archiveId ? { ...c, archiveId: undefined } : c
+          ),
+        })),
+      }));
+      const nextHistory = customerHistory.map((h) =>
+        h.archiveId === archiveId ? { ...h, archiveId: undefined } : h
+      );
+      await persistAccounts(nextAccounts, { nextArchives, nextHistory });
+    },
+    [accounts, customerArchives, customerHistory, persistAccounts]
+  );
+
+  const mergeCustomerArchives: WorkbenchContextValue['mergeCustomerArchives'] =
+    useCallback(
+      async (primaryId, secondaryId, preferredFields) => {
+        const primary = customerArchives.find((a) => a.id === primaryId);
+        const secondary = customerArchives.find((a) => a.id === secondaryId);
+        if (!primary || !secondary || primary.id === secondary.id) return null;
+
+        const nowIso = new Date().toISOString();
+        const mergedNick =
+          preferredFields?.wechatNickname !== undefined
+            ? preferredFields.wechatNickname.trim() || undefined
+            : primary.wechatNickname || secondary.wechatNickname;
+        const mergedWx =
+          preferredFields?.wechatId !== undefined
+            ? preferredFields.wechatId.trim() || undefined
+            : primary.wechatId || secondary.wechatId;
+        const mergedPh =
+          preferredFields?.phone !== undefined
+            ? preferredFields.phone.trim() || undefined
+            : primary.phone || secondary.phone;
+
+        const mergedArch: CustomerArchiveRecord = {
+          id: primary.id,
+          wechatNickname: mergedNick,
+          wechatId: mergedWx,
+          phone: mergedPh,
+          notes: sanitizeNotes([...primary.notes, ...secondary.notes]),
+          googleEmails: sanitizeGoogleEmails([
+            ...primary.googleEmails,
+            ...secondary.googleEmails,
+          ]),
+          createdAt:
+            primary.createdAt <= secondary.createdAt
+              ? primary.createdAt
+              : secondary.createdAt,
+          updatedAt: nowIso,
+        };
+
+        const nextArchives = customerArchives
+          .filter((a) => a.id !== secondary.id)
+          .map((a) => (a.id === primary.id ? mergedArch : a));
+
+        const combinedKeys = new Set([
+          ...extractStrongBindingKeys(primary),
+          ...extractStrongBindingKeys(secondary),
+          ...extractStrongBindingKeys(mergedArch),
+        ]);
+
+        const nextAccounts = accounts.map((acc) => ({
+          ...acc,
+          updatedAt: nowIso,
+          services: acc.services.map((svc) => ({
+            ...svc,
+            customers: svc.customers.map((c) => {
+              const belongs =
+                c.archiveId === primary.id ||
+                c.archiveId === secondary.id ||
+                extractStrongBindingKeys(c).some((k) => combinedKeys.has(k));
+              if (!belongs) return c;
+              const norm = normalizeCustomerIdentityDraft({
+                wechatNickname: mergedNick,
+                wechatId: mergedWx,
+                phone: mergedPh,
+                note: c.note,
+                googleEmails: c.googleEmails,
+              });
+              return {
+                ...c,
+                ...norm,
+                archiveId: primary.id,
+                schemaV2: true,
+              };
+            }),
+          })),
+        }));
+
+        const nextHistory = customerHistory.map((h) => {
+          const belongs =
+            h.archiveId === primary.id ||
+            h.archiveId === secondary.id ||
+            extractStrongBindingKeys(h).some((k) => combinedKeys.has(k));
+          if (!belongs) return h;
+          const norm = normalizeCustomerIdentityDraft({
+            wechatNickname: mergedNick,
+            wechatId: mergedWx,
+            phone: mergedPh,
+            note: h.note,
+            googleEmails: h.googleEmails,
+          });
+          return {
+            ...h,
+            ...norm,
+            archiveId: primary.id,
+          };
+        });
+
+        await persistAccounts(nextAccounts, { nextArchives, nextHistory });
+        return mergedArch;
+      },
+      [accounts, customerArchives, customerHistory, persistAccounts]
+    );
+
+  const customerConflictScan = useMemo(
+    () =>
+      scanCustomerDataConflicts({
+        customerArchives,
+        accounts,
+        customerHistory,
+        serviceNameResolver: (t) => SERVICE_CATALOG[t].name,
+      }),
+    [customerArchives, accounts, customerHistory]
+  );
+
+  /**
+   * 人工处理单条本地冲突（同时更新服务信息或客户档案）
+   */
+  const resolveLocalCustomerConflict: WorkbenchContextValue['resolveLocalCustomerConflict'] =
+    useCallback(
+      async (conflict, action) => {
+        const nowIso = new Date().toISOString();
+
+        if (
+          conflict.kind === 'archive_duplicate' &&
+          action.type === 'merge_duplicate_archives' &&
+          conflict.secondaryArchiveId
+        ) {
+          await mergeCustomerArchives(
+            conflict.archiveId,
+            conflict.secondaryArchiveId,
+            {
+              wechatNickname: action.preferredWechatNickname,
+              wechatId: action.preferredWechatId,
+              phone: action.preferredPhone,
+            }
+          );
+          return;
+        }
+
+        if (
+          conflict.kind === 'unarchived_service' &&
+          action.type === 'create_archive_for_service'
+        ) {
+          const acc = accounts.find((a) => a.id === conflict.accountId);
+          const svc = acc?.services.find((s) => s.id === conflict.serviceId);
+          const cust = svc?.customers.find((c) => c.id === conflict.customerId);
+          if (!cust) return;
+          const newArchId = generateId('arch');
+          const createdArch: CustomerArchiveRecord = {
+            id: newArchId,
+            wechatNickname: cust.wechatNickname,
+            wechatId: cust.wechatId,
+            phone: cust.phone,
+            notes: cust.note ? [cust.note] : [],
+            googleEmails: sanitizeGoogleEmails(cust.googleEmails),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          const nextAccounts = accounts.map((a) =>
+            a.id !== conflict.accountId
+              ? a
+              : {
+                  ...a,
+                  updatedAt: nowIso,
+                  services: a.services.map((s) =>
+                    s.id !== conflict.serviceId
+                      ? s
+                      : {
+                          ...s,
+                          customers: s.customers.map((c) =>
+                            c.id === conflict.customerId
+                              ? { ...c, archiveId: newArchId }
+                              : c
+                          ),
+                        }
+                  ),
+                }
+          );
+          await persistAccounts(nextAccounts, {
+            nextArchives: [createdArch, ...customerArchives],
+          });
+          return;
+        }
+
+        const arch = customerArchives.find((a) => a.id === conflict.archiveId);
+        if (!arch) return;
+
+        // 单值强绑定/昵称冲突：以客户档案为准（覆盖该条服务信息）
+        if (action.type === 'use_archive_single') {
+          const patchField = (
+            base: CustomerIdentityFields & { name?: string }
+          ) => {
+            const nextDraft = {
+              wechatNickname:
+                conflict.kind === 'single_nickname'
+                  ? arch.wechatNickname
+                  : base.wechatNickname,
+              wechatId:
+                conflict.kind === 'strong_wechat_id'
+                  ? arch.wechatId
+                  : base.wechatId,
+              phone:
+                conflict.kind === 'strong_phone' ? arch.phone : base.phone,
+              note: base.note,
+              googleEmails: base.googleEmails,
+            };
+            return normalizeCustomerIdentityDraft(nextDraft);
+          };
+
+          if (conflict.sourceKind === 'active_service') {
+            const nextAccounts = accounts.map((a) =>
+              a.id !== conflict.accountId
+                ? a
+                : {
+                    ...a,
+                    updatedAt: nowIso,
+                    services: a.services.map((s) =>
+                      s.id !== conflict.serviceId
+                        ? s
+                        : {
+                            ...s,
+                            customers: s.customers.map((c) =>
+                              c.id === conflict.customerId
+                                ? {
+                                    ...c,
+                                    ...patchField(c),
+                                    archiveId: arch.id,
+                                    schemaV2: true,
+                                  }
+                                : c
+                            ),
+                          }
+                    ),
+                  }
+            );
+            await persistAccounts(nextAccounts);
+          } else if (conflict.sourceKind === 'history_service') {
+            const nextHistory = customerHistory.map((h) =>
+              h.id === conflict.historyRecordId
+                ? { ...h, ...patchField(h), archiveId: arch.id }
+                : h
+            );
+            await persistAccounts(accounts, { nextHistory });
+          }
+          return;
+        }
+
+        // 单值强绑定/昵称冲突：以该服务记录为准（更新客户档案并同步同客户其它服务）
+        if (action.type === 'use_service_single') {
+          const updatedArch: CustomerArchiveRecord = {
+            ...arch,
+            wechatNickname:
+              conflict.kind === 'single_nickname'
+                ? conflict.rawServiceValue.trim() || undefined
+                : arch.wechatNickname,
+            wechatId:
+              conflict.kind === 'strong_wechat_id'
+                ? conflict.rawServiceValue.trim() || undefined
+                : arch.wechatId,
+            phone:
+              conflict.kind === 'strong_phone'
+                ? conflict.rawServiceValue.trim() || undefined
+                : arch.phone,
+            updatedAt: nowIso,
+          };
+
+          await upsertCustomerArchive(updatedArch, {
+            syncSingleFieldsToServices: true,
+          });
+          return;
+        }
+
+        // 多值字段（备注/谷歌号）：在客户档案中新增此条
+        if (action.type === 'add_to_archive_multi') {
+          const updatedArch: CustomerArchiveRecord = {
+            ...arch,
+            notes:
+              conflict.kind === 'unmatched_note'
+                ? sanitizeNotes([...arch.notes, conflict.rawServiceValue])
+                : arch.notes,
+            googleEmails:
+              conflict.kind === 'unmatched_google_email'
+                ? sanitizeGoogleEmails([
+                    ...arch.googleEmails,
+                    conflict.rawServiceValue,
+                  ])
+                : arch.googleEmails,
+            updatedAt: nowIso,
+          };
+          const nextArchives = customerArchives.map((a) =>
+            a.id === arch.id ? updatedArch : a
+          );
+          await persistAccounts(accounts, { nextArchives });
+          return;
+        }
+
+        // 多值字段（备注/谷歌号）：改为客户档案已有项或移除误填项
+        if (action.type === 'replace_service_multi') {
+          const rep = action.replacementValue?.trim() || '';
+          const transformRecord = <
+            T extends CustomerIdentityFields & { name: string }
+          >(
+            rec: T
+          ): T => {
+            let nextNote = rec.note;
+            let nextEmails = sanitizeGoogleEmails(rec.googleEmails);
+            if (conflict.kind === 'unmatched_note') {
+              nextNote = rep || undefined;
+            } else if (conflict.kind === 'unmatched_google_email') {
+              const mapped = nextEmails
+                .map((em) =>
+                  em.toLowerCase() === conflict.rawServiceValue.toLowerCase()
+                    ? rep
+                    : em
+                )
+                .filter(Boolean);
+              nextEmails = sanitizeGoogleEmails(mapped);
+            }
+            const norm = normalizeCustomerIdentityDraft({
+              wechatNickname: rec.wechatNickname,
+              wechatId: rec.wechatId,
+              phone: rec.phone,
+              note: nextNote,
+              googleEmails: nextEmails,
+            });
+            return {
+              ...rec,
+              ...norm,
+            };
+          };
+
+          if (conflict.sourceKind === 'active_service') {
+            const nextAccounts = accounts.map((a) =>
+              a.id !== conflict.accountId
+                ? a
+                : {
+                    ...a,
+                    updatedAt: nowIso,
+                    services: a.services.map((s) =>
+                      s.id !== conflict.serviceId
+                        ? s
+                        : {
+                            ...s,
+                            customers: s.customers.map((c) =>
+                              c.id === conflict.customerId
+                                ? {
+                                    ...transformRecord(c),
+                                    archiveId: arch.id,
+                                  }
+                                : c
+                            ),
+                          }
+                    ),
+                  }
+            );
+            await persistAccounts(nextAccounts);
+          } else if (conflict.sourceKind === 'history_service') {
+            const nextHistory = customerHistory.map((h) =>
+              h.id === conflict.historyRecordId
+                ? { ...transformRecord(h), archiveId: arch.id }
+                : h
+            );
+            await persistAccounts(accounts, { nextHistory });
+          }
+        }
+      },
+      [
+        accounts,
+        customerArchives,
+        customerHistory,
+        mergeCustomerArchives,
+        persistAccounts,
+        upsertCustomerArchive,
+      ]
+    );
+
+  /**
+   * 批量将所有未入档的多条备注与谷歌号收入各自对应的客户档案（不触碰微信号/手机号冲突）
+   */
+  const acceptAllUnmatchedMultiToArchive = useCallback(async () => {
+    const multiConflicts = customerConflictScan.conflicts.filter(
+      (c) =>
+        c.kind === 'unmatched_note' || c.kind === 'unmatched_google_email'
+    );
+    if (multiConflicts.length === 0) return 0;
+
+    const nowIso = new Date().toISOString();
+    const noteAdds = new Map<string, string[]>();
+    const emailAdds = new Map<string, string[]>();
+
+    for (const c of multiConflicts) {
+      if (!c.archiveId) continue;
+      if (c.kind === 'unmatched_note') {
+        const list = noteAdds.get(c.archiveId) ?? [];
+        list.push(c.rawServiceValue);
+        noteAdds.set(c.archiveId, list);
+      } else {
+        const list = emailAdds.get(c.archiveId) ?? [];
+        list.push(c.rawServiceValue);
+        emailAdds.set(c.archiveId, list);
+      }
+    }
+
+    const nextArchives = customerArchives.map((arch) => {
+      const nPlus = noteAdds.get(arch.id);
+      const ePlus = emailAdds.get(arch.id);
+      if (!nPlus && !ePlus) return arch;
+      return {
+        ...arch,
+        notes: nPlus ? sanitizeNotes([...arch.notes, ...nPlus]) : arch.notes,
+        googleEmails: ePlus
+          ? sanitizeGoogleEmails([...arch.googleEmails, ...ePlus])
+          : arch.googleEmails,
+        updatedAt: nowIso,
+      };
+    });
+
+    await persistAccounts(accounts, { nextArchives });
+    return multiConflicts.length;
+  }, [accounts, customerArchives, customerConflictScan.conflicts, persistAccounts]);
+
+  /**
+   * 将客户档案已有的昵称/微信号/手机号一键补全到缺失该字段的在车服务上
+   */
+  const applyServiceSyncSuggestions = useCallback(
+    async (targetSuggestionId?: string) => {
+      const targets = targetSuggestionId
+        ? customerConflictScan.syncSuggestions.filter(
+            (s) => s.id === targetSuggestionId
+          )
+        : customerConflictScan.syncSuggestions;
+      if (targets.length === 0) return 0;
+
+      const nowIso = new Date().toISOString();
+      const byCustId = new Map(targets.map((t) => [t.customerId, t]));
+      const archMap = new Map(customerArchives.map((a) => [a.id, a]));
+
+      const nextAccounts = accounts.map((acc) => ({
+        ...acc,
+        updatedAt: nowIso,
+        services: acc.services.map((svc) => ({
+          ...svc,
+          customers: svc.customers.map((c) => {
+            const sug = byCustId.get(c.id);
+            if (!sug) return c;
+            const arch = archMap.get(sug.archiveId);
+            if (!arch) return c;
+            const norm = normalizeCustomerIdentityDraft({
+              wechatNickname: c.wechatNickname || arch.wechatNickname,
+              wechatId: c.wechatId || arch.wechatId,
+              phone: c.phone || arch.phone,
+              note: c.note,
+              googleEmails: c.googleEmails,
+            });
+            return {
+              ...c,
+              ...norm,
+              archiveId: arch.id,
+              schemaV2: true,
+            };
+          }),
+        })),
+      }));
+
+      await persistAccounts(nextAccounts);
+      return targets.length;
+    },
+    [
+      accounts,
+      customerArchives,
+      customerConflictScan.syncSuggestions,
+      persistAccounts,
+    ]
+  );
+
+  const addManualLedgerEntry = useCallback(
+    async (draft: ManualLedgerDraft) => {
+      const nowIso = new Date().toISOString();
+      const entry: LedgerEntry = {
+        id: generateId('led'),
+        type: draft.type,
+        category: draft.type === 'income' ? 'manual_income' : 'manual_expense',
+        serviceStatus: 'completed',
+        date: draft.date,
+        createdAt: nowIso,
+        amount: Number(draft.amount.toFixed(2)),
+        originalAmount: Number(draft.amount.toFixed(2)),
+        currency: draft.currency,
+        product: draft.product,
+        title: draft.title.trim(),
+        subtitle: draft.subtitle?.trim() || undefined,
+      };
+      const nextLedger = [entry, ...ledgerEntries];
+      setLedgerEntries(nextLedger);
+      await storageRepository.saveLedgerEntries(nextLedger);
+      triggerAutoCloudSync({ nextAccounts: accounts, nextLedger });
+    },
+    [accounts, ledgerEntries, triggerAutoCloudSync]
+  );
+
+  const deleteLedgerEntry = useCallback(
+    async (entryId: string) => {
+      const nextLedger = ledgerEntries.filter((e) => e.id !== entryId);
+      setLedgerEntries(nextLedger);
+      await storageRepository.saveLedgerEntries(nextLedger);
+      triggerAutoCloudSync({ nextAccounts: accounts, nextLedger });
+    },
+    [accounts, ledgerEntries, triggerAutoCloudSync]
+  );
+
+  /**
+   * 交互式存量客户与存量账号一键核对补账：
+   * 根据每项确认的「首次订阅日」（不改则默认当前期为第一期）生成历史已完结账单 + 当前服务中账单，并绑定 activeLedgerEntryId
+   */
+  const commitInteractiveBackfill = useCallback(
+    async (payload: InteractiveBackfillPayload) => {
+      const nowIso = new Date().toISOString();
+      const todayStr = toDateString(new Date());
+      const newEntries: LedgerEntry[] = [];
+
+      const accountActiveEntryMap = new Map<string, string>();
+      const customerActiveEntryMap = new Map<
+        string,
+        { ledgerId: string; startDate?: string }
+      >();
+
+      // 1. 生成所选 AI 账号的账单序列
+      for (const item of payload.accountsToBackfill) {
+        const acc = accounts.find((a) => a.id === item.accountId);
+        if (!acc || acc.price <= 0) continue;
+
+        const periods = buildBillingPeriodsFromFirstStart(
+          item.firstStartDate,
+          acc.renewalDate
+        );
+
+        periods.forEach((p, idx) => {
+          const lid = generateId('led');
+          const isCurrent = p.isCurrentPeriod;
+          if (isCurrent) {
+            accountActiveEntryMap.set(acc.id, lid);
+          }
+          newEntries.push({
+            id: lid,
+            type: 'expense',
+            category: idx === 0 ? 'account_open' : 'account_renew',
+            serviceStatus:
+              isCurrent && p.periodEndDate > todayStr
+                ? 'in_progress'
+                : 'completed',
+            date: p.billDate,
+            periodEndDate: p.periodEndDate,
+            createdAt: nowIso,
+            amount: acc.price,
+            originalAmount: acc.price,
+            currency: acc.currency,
+            product: acc.product,
+            accountId: acc.id,
+            accountLabel: acc.alias || acc.accountEmail,
+            accountEmail: acc.accountEmail,
+            accountAlias: acc.alias,
+            tier: acc.tier,
+            platformType: acc.platformType,
+            platformAccount: acc.platformAccount,
+            subscriptionChannel: acc.subscriptionChannel,
+            title:
+              idx === 0
+                ? `${acc.alias || acc.accountEmail} · 首期开号成本`
+                : `${acc.alias || acc.accountEmail} · 第${idx + 1}期续费成本`,
+            subtitle: `${PRODUCT_CATALOG[acc.product].name} ${acc.tier} · ${p.billDate} → ${p.periodEndDate} (${PLATFORM_CATALOG[acc.platformType].shortLabel})`,
+          });
+        });
+      }
+
+      // 2. 生成所选在车客户的账单序列
+      for (const item of payload.customersToBackfill) {
+        const acc = accounts.find((a) => a.id === item.accountId);
+        const svc = acc?.services.find((s) => s.id === item.serviceId);
+        const cust = svc?.customers.find((c) => c.id === item.customerId);
+        if (!acc || !svc || !cust || cust.price <= 0) continue;
+
+        const effExpiry = getEffectiveCustomerRenewalDate(
+          cust,
+          svc.type,
+          acc.renewalDate
+        );
+        const periods = buildBillingPeriodsFromFirstStart(
+          item.firstStartDate,
+          effExpiry
+        );
+        const custName = getCustomerDisplayName(cust);
+        const svcMeta = SERVICE_CATALOG[svc.type];
+
+        periods.forEach((p, idx) => {
+          const lid = generateId('led');
+          const isCurrent = p.isCurrentPeriod;
+          if (isCurrent) {
+            customerActiveEntryMap.set(cust.id, {
+              ledgerId: lid,
+              startDate: item.syncStartDateToCustomer
+                ? item.firstStartDate
+                : undefined,
+            });
+          }
+          newEntries.push({
+            id: lid,
+            type: 'income',
+            category: idx === 0 ? 'customer_onboard' : 'customer_renew',
+            serviceStatus:
+              isCurrent && p.periodEndDate > todayStr
+                ? 'in_progress'
+                : 'completed',
+            date: p.billDate,
+            periodEndDate: p.periodEndDate,
+            createdAt: nowIso,
+            amount: cust.price,
+            originalAmount: cust.price,
+            currency: cust.currency,
+            product: acc.product,
+            accountId: acc.id,
+            accountLabel: acc.alias || acc.accountEmail,
+            accountEmail: acc.accountEmail,
+            accountAlias: acc.alias,
+            tier: acc.tier,
+            platformType: acc.platformType,
+            platformAccount: acc.platformAccount,
+            subscriptionChannel: acc.subscriptionChannel,
+            serviceType: svc.type,
+            customerId: cust.id,
+            customerSnapshot: {
+              wechatNickname: cust.wechatNickname,
+              wechatId: cust.wechatId,
+              phone: cust.phone,
+              note: cust.note,
+              googleEmails: cust.googleEmails,
+            },
+            title:
+              idx === 0
+                ? `${custName} · 首期上车收款`
+                : `${custName} · 第${idx + 1}期续费收款`,
+            subtitle: `${svcMeta.name} · ${p.billDate} → ${p.periodEndDate} (${acc.alias || acc.accountEmail})`,
+          });
+        });
+      }
+
+      if (newEntries.length === 0) return 0;
+
+      const nextAccounts = accounts.map((acc) => {
+        const nextAccLedgerId =
+          accountActiveEntryMap.get(acc.id) ?? acc.activeLedgerEntryId;
+        return {
+          ...acc,
+          activeLedgerEntryId: nextAccLedgerId,
+          updatedAt: nowIso,
+          services: acc.services.map((svc) => ({
+            ...svc,
+            customers: svc.customers.map((c) => {
+              const hit = customerActiveEntryMap.get(c.id);
+              if (!hit) return c;
+              return {
+                ...c,
+                activeLedgerEntryId: hit.ledgerId,
+                startDate: hit.startDate ?? c.startDate,
+              };
+            }),
+          })),
+        };
+      });
+
+      const nextLedger = [...newEntries, ...ledgerEntries];
+      await persistAccounts(nextAccounts, { nextLedger });
+      return newEntries.length;
+    },
+    [accounts, ledgerEntries, persistAccounts]
   );
 
   const loginOrRegisterCloud: WorkbenchContextValue['loginOrRegisterCloud'] =
@@ -464,6 +2383,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         serverBaseUrl: cloudConfig.serverBaseUrl,
         session: cloudSession,
         accounts,
+        currencySettings,
+        ledgerEntries,
+        customerHistory,
+        platformAccounts: savedPlatformAccounts,
+        customerArchives,
       });
       const updatedSession: CloudUserSession = {
         ...cloudSession,
@@ -475,7 +2399,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     } finally {
       setSyncBusy(false);
     }
-  }, [accounts, cloudConfig.serverBaseUrl, cloudSession]);
+  }, [
+    accounts,
+    currencySettings,
+    ledgerEntries,
+    customerHistory,
+    savedPlatformAccounts,
+    customerArchives,
+    cloudConfig.serverBaseUrl,
+    cloudSession,
+  ]);
 
   const pullCloudBackup = useCallback(async () => {
     if (!cloudSession) {
@@ -487,8 +2420,42 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         serverBaseUrl: cloudConfig.serverBaseUrl,
         session: cloudSession,
       });
-      setAccounts(snapshot.accounts);
       await storageRepository.saveAccounts(snapshot.accounts);
+      const reloaded = await storageRepository.loadAccounts();
+      setAccounts(reloaded);
+
+      const nextLedger = snapshot.ledgerEntries ?? [];
+      if (snapshot.ledgerEntries) {
+        await storageRepository.saveLedgerEntries(snapshot.ledgerEntries);
+        setLedgerEntries(snapshot.ledgerEntries);
+      }
+      const nextHist = snapshot.customerHistory ?? [];
+      if (snapshot.customerHistory) {
+        await storageRepository.saveCustomerHistory(snapshot.customerHistory);
+        setCustomerHistory(snapshot.customerHistory);
+      }
+      if (snapshot.platformAccounts) {
+        await storageRepository.savePlatformAccounts(snapshot.platformAccounts);
+        setSavedPlatformAccounts(snapshot.platformAccounts);
+      } else {
+        const derived = derivePlatformAccountsFromAIAccounts(reloaded);
+        await storageRepository.savePlatformAccounts(derived);
+        setSavedPlatformAccounts(derived);
+      }
+
+      if (snapshot.customerArchives) {
+        await storageRepository.saveCustomerArchives(snapshot.customerArchives);
+        setCustomerArchives(snapshot.customerArchives);
+      } else {
+        const bootstrapped = bootstrapCustomerArchivesFromExistingData({
+          accounts: reloaded,
+          customerHistory: nextHist,
+          ledgerEntries: nextLedger,
+        });
+        await storageRepository.saveCustomerArchives(bootstrapped);
+        setCustomerArchives(bootstrapped);
+      }
+
       const updatedSession: CloudUserSession = {
         ...cloudSession,
         lastSyncedAt: snapshot.exportedAt || new Date().toISOString(),
@@ -502,12 +2469,44 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const resetDemoData = useCallback(async () => {
     const seeded = await storageRepository.resetToSeedAccounts();
+    const derivedPlat = derivePlatformAccountsFromAIAccounts(seeded);
+    const seededArchives = bootstrapCustomerArchivesFromExistingData({
+      accounts: seeded,
+      customerHistory: [],
+      ledgerEntries: [],
+    });
+    await Promise.all([
+      storageRepository.savePlatformAccounts(derivedPlat),
+      storageRepository.saveLedgerEntries([]),
+      storageRepository.saveCustomerHistory([]),
+      storageRepository.saveCustomerArchives(seededArchives),
+    ]);
     setAccounts(seeded);
+    setSavedPlatformAccounts(derivedPlat);
+    setLedgerEntries([]);
+    setCustomerHistory([]);
+    setCustomerArchives(seededArchives);
     setFocusedGroup(null);
   }, []);
 
   const platformSummaries = useMemo<PlatformAccountSummary[]>(() => {
     const map = new Map<string, PlatformAccountSummary>();
+
+    for (const saved of savedPlatformAccounts) {
+      const clean = saved.platformAccount.trim();
+      if (!clean) continue;
+      const key = `${saved.platformType}::${clean.toLowerCase()}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          platformType: saved.platformType,
+          platformAccount: clean,
+          boundChannels: [],
+          accountCount: 0,
+        });
+      }
+    }
+
     for (const acc of accounts) {
       const cleanAcc = acc.platformAccount.trim();
       if (!cleanAcc) continue;
@@ -518,6 +2517,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         existing.boundChannels.push(acc.subscriptionChannel);
       } else {
         map.set(key, {
+          key,
           platformType: acc.platformType,
           platformAccount: cleanAcc,
           boundChannels: [acc.subscriptionChannel],
@@ -525,21 +2525,33 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         });
       }
     }
+
     return Array.from(map.values());
-  }, [accounts]);
+  }, [accounts, savedPlatformAccounts]);
 
   const value = useMemo<WorkbenchContextValue>(
     () => ({
       isReady,
+      activeTab,
+      setActiveTab,
       accounts,
+      savedPlatformAccounts,
+      ledgerEntries,
+      customerHistory,
+      customerArchives,
+      customerConflictScan,
       productFilter,
       perspective,
       urgencyFilter,
       focusedGroup,
       platformSummaries,
+      dashboardFinanceScope,
+      toggleDashboardFinanceScope,
       currencySettings,
+      rateRefreshing,
       toggleDisplayCurrency,
       updateExchangeRates,
+      refreshLiveExchangeRates,
       cloudSession,
       cloudConfig,
       syncBusy,
@@ -547,6 +2559,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       setPerspective,
       setUrgencyFilter,
       setFocusedGroup,
+      addPlatformAccount,
+      deletePlatformAccount,
       upsertAccount,
       deleteAccount,
       quickRenewAccount,
@@ -555,6 +2569,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       upsertCustomer,
       deleteCustomer,
       quickRenewCustomer,
+      offboardCustomer,
+      upsertCustomerArchive,
+      deleteCustomerArchive,
+      mergeCustomerArchives,
+      resolveLocalCustomerConflict,
+      acceptAllUnmatchedMultiToArchive,
+      applyServiceSyncSuggestions,
+      addManualLedgerEntry,
+      deleteLedgerEntry,
+      commitInteractiveBackfill,
       loginOrRegisterCloud,
       logoutCloud,
       updateCloudConfig,
@@ -564,20 +2588,33 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     }),
     [
       isReady,
+      activeTab,
+      setActiveTab,
       accounts,
+      savedPlatformAccounts,
+      ledgerEntries,
+      customerHistory,
+      customerArchives,
+      customerConflictScan,
       productFilter,
       perspective,
       urgencyFilter,
       focusedGroup,
       platformSummaries,
+      dashboardFinanceScope,
+      toggleDashboardFinanceScope,
       currencySettings,
+      rateRefreshing,
       toggleDisplayCurrency,
       updateExchangeRates,
+      refreshLiveExchangeRates,
       cloudSession,
       cloudConfig,
       syncBusy,
       setProductFilter,
       setPerspective,
+      addPlatformAccount,
+      deletePlatformAccount,
       upsertAccount,
       deleteAccount,
       quickRenewAccount,
@@ -586,6 +2623,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       upsertCustomer,
       deleteCustomer,
       quickRenewCustomer,
+      offboardCustomer,
+      upsertCustomerArchive,
+      deleteCustomerArchive,
+      mergeCustomerArchives,
+      resolveLocalCustomerConflict,
+      acceptAllUnmatchedMultiToArchive,
+      applyServiceSyncSuggestions,
+      addManualLedgerEntry,
+      deleteLedgerEntry,
+      commitInteractiveBackfill,
       loginOrRegisterCloud,
       logoutCloud,
       updateCloudConfig,

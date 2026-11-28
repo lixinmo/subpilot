@@ -1,0 +1,200 @@
+name: Build & Release iOS
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release 标签（如 v1.1.0；留空则自动读取 package.json 版本号）'
+        required: false
+        type: string
+      publish_release:
+        description: '构建完成后自动发布到 GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  typecheck:
+    name: TypeScript Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript compiler check
+        run: npx tsc --noEmit
+
+  build-and-release:
+    name: Build IPA / TIPA & Publish Release
+    needs: typecheck
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode 16 toolchain
+        run: |
+          if [ -d "/Applications/Xcode_16.4.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_16.4.app/Contents/Developer"
+          elif ls -d /Applications/Xcode_16*.app >/dev/null 2>&1; then
+            LATEST_XCODE16="$(ls -d /Applications/Xcode_16*.app | sort -V | tail -n 1)"
+            sudo xcode-select -s "$LATEST_XCODE16/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Resolve release tag and version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            case "${INPUT_TAG}" in
+              v*) TAG_NAME="${INPUT_TAG}" ;;
+              *)  TAG_NAME="v${INPUT_TAG}" ;;
+            esac
+          else
+            PKG_VER="$(node -p "require('./package.json').version")"
+            TAG_NAME="v${PKG_VER}"
+          fi
+          APP_VERSION="${TAG_NAME#v}"
+          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Tag: ${TAG_NAME} (App Version: ${APP_VERSION})"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Sync version into app.json & package.json
+        run: |
+          python3 - "$APP_VERSION" "${GITHUB_RUN_NUMBER}" <<'PY'
+          import json, sys
+          ver, run_no = sys.argv[1], sys.argv[2]
+          for p in ("package.json",):
+              with open(p, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+              data["version"] = ver
+              with open(p, "w", encoding="utf-8") as f:
+                  json.dump(data, f, ensure_ascii=False, indent=2)
+                  f.write("\n")
+          with open("app.json", "r", encoding="utf-8") as f:
+              app = json.load(f)
+          app["expo"]["version"] = ver
+          ios = app["expo"].setdefault("ios", {})
+          if not ios.get("buildNumber"):
+              ios["buildNumber"] = str(run_no)
+          with open("app.json", "w", encoding="utf-8") as f:
+              json.dump(app, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-cocoapods-${{ hashFiles('package-lock.json', 'app.json') }}
+          restore-keys: |
+            ${{ runner.os }}-cocoapods-
+
+      - name: Build SubPilot.ipa & SubPilot.tipa
+        run: ./scripts/build-ipa.sh --clean
+
+      - name: Verify artifacts & compute SHA-256
+        run: |
+          test -f release/SubPilot.ipa
+          test -f release/SubPilot.tipa
+          ls -lh release/SubPilot.ipa release/SubPilot.tipa
+          shasum -a 256 release/SubPilot.ipa release/SubPilot.tipa | tee release/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SubPilot-${{ env.TAG_NAME }}-iOS
+          path: |
+            release/SubPilot.ipa
+            release/SubPilot.tipa
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch --force --tags origin || true
+
+          PREV_TAG="$(git tag --sort=-version:refname | grep -E '^v[0-9]+' | grep -Fxv "${TAG_NAME}" | head -n 1 || true)"
+          TAG_OBJ_TYPE="$(git cat-file -t "${TAG_NAME}" 2>/dev/null || true)"
+
+          if [ "${TAG_OBJ_TYPE}" = "tag" ]; then
+            CHANGELOG_BODY="$(git tag -l --format='%(contents)' "${TAG_NAME}")"
+          elif [ -n "${PREV_TAG}" ]; then
+            CHANGELOG_BODY="$(git log "${PREV_TAG}..HEAD" --pretty=format:'- %s (`%h`)' || true)"
+          else
+            CHANGELOG_BODY="$(git log -n 20 --pretty=format:'- %s (`%h`)' || true)"
+          fi
+
+          if [ -z "${CHANGELOG_BODY}" ]; then
+            CHANGELOG_BODY="- 构建并发布 SubPilot ${TAG_NAME}"
+          fi
+
+          IPA_SHA="$(awk '/SubPilot\.ipa$/ {print $1}' release/SHA256SUMS.txt)"
+          TIPA_SHA="$(awk '/SubPilot\.tipa$/ {print $1}' release/SHA256SUMS.txt)"
+
+          {
+            printf '## SubPilot %s · AI 订阅与客户续费工作台\n\n' "${TAG_NAME}"
+            printf '### 安装包说明\n\n'
+            printf -- '- **`SubPilot.tipa`**：适用于 **TrollStore（巨魔）** 设备直装，下载后直接分享至 TrollStore 安装。\n'
+            printf -- '- **`SubPilot.ipa`**：适用于 **Sideloadly / AltStore / ESign / AppSync** 等签名或直装工具。\n\n'
+            printf '### 更新说明\n\n'
+            printf '%s\n\n' "${CHANGELOG_BODY}"
+            printf '### 文件校验（SHA-256）\n\n'
+            printf -- '- `SubPilot.tipa`: `%s`\n' "${TIPA_SHA}"
+            printf -- '- `SubPilot.ipa`: `%s`\n' "${IPA_SHA}"
+          } > /tmp/release-notes.md
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" release/SubPilot.ipa release/SubPilot.tipa --clobber
+            gh release edit "${TAG_NAME}" --title "SubPilot ${TAG_NAME}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${TAG_NAME}" \
+              release/SubPilot.ipa \
+              release/SubPilot.tipa \
+              --target "${GITHUB_SHA}" \
+              --title "SubPilot ${TAG_NAME}" \
+              --notes-file /tmp/release-notes.md \
+              --latest
+          fi

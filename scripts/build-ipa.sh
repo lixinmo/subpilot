@@ -20,6 +20,79 @@ export NODE_BINARY="$NODE_BIN"
 export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
 
+if [ ! -d "$REAL_ROOT/ios" ]; then
+  echo "==> [0/4] Generating iOS native project via Expo Prebuild..."
+  (cd "$REAL_ROOT" && CI=1 npx expo prebuild --platform ios --no-install)
+fi
+
+echo "export NODE_BINARY=\"$NODE_BIN\"" > "$REAL_ROOT/ios/.xcode.env.local"
+
+# Sanitize Xcode project & Info.plist so builds never depend on ibtool/actool Simulator runtimes
+python3 - "$REAL_ROOT" <<'PY'
+import json, os, plistlib, re, sys
+
+root = sys.argv[1]
+app_json_path = os.path.join(root, "app.json")
+pbxproj_path = os.path.join(root, "ios", "SubPilot.xcodeproj", "project.pbxproj")
+info_plist_path = os.path.join(root, "ios", "SubPilot", "Info.plist")
+
+with open(app_json_path, "r", encoding="utf-8") as f:
+    expo_cfg = json.load(f).get("expo", {})
+
+app_version = str(expo_cfg.get("version", "1.0.0"))
+build_number = str(expo_cfg.get("ios", {}).get("buildNumber", "1"))
+
+if os.path.exists(pbxproj_path):
+    with open(pbxproj_path, "r", encoding="utf-8") as f:
+        pbx = f.read()
+    pbx_new = re.sub(
+        r"^\s*[0-9A-F]+\s+/\*\s*(Images\.xcassets|SplashScreen\.storyboard)\s+in\s+Resources\s*\*/.*?\n",
+        "",
+        pbx,
+        flags=re.MULTILINE,
+    )
+    pbx_new = re.sub(
+        r"^\s*ASSETCATALOG_COMPILER_[A-Z0-9_]+\s*=.*?\n",
+        "",
+        pbx_new,
+        flags=re.MULTILINE,
+    )
+    pbx_new = re.sub(
+        r"MARKETING_VERSION = [^;]+;",
+        f"MARKETING_VERSION = {app_version};",
+        pbx_new,
+    )
+    pbx_new = re.sub(
+        r"CURRENT_PROJECT_VERSION = [^;]+;",
+        f"CURRENT_PROJECT_VERSION = {build_number};",
+        pbx_new,
+    )
+    if pbx_new != pbx:
+        with open(pbxproj_path, "w", encoding="utf-8") as f:
+            f.write(pbx_new)
+
+if os.path.exists(info_plist_path):
+    with open(info_plist_path, "rb") as f:
+        plist = plistlib.load(f)
+    plist.pop("UILaunchStoryboardName", None)
+    plist["UILaunchScreen"] = {}
+    plist["CFBundleShortVersionString"] = app_version
+    plist["CFBundleVersion"] = build_number
+    plist["CFBundleIcons"] = {
+        "CFBundlePrimaryIcon": {
+            "CFBundleIconFiles": ["AppIcon60x60"],
+            "UIPrerenderedIcon": True,
+        }
+    }
+    with open(info_plist_path, "wb") as f:
+        plistlib.dump(plist, f, sort_keys=False)
+PY
+
+if [ ! -d "$REAL_ROOT/ios/Pods" ]; then
+  echo "==> [0/4] Installing CocoaPods dependencies..."
+  (cd "$REAL_ROOT/ios" && pod install)
+fi
+
 SYMROOT_DIR="/tmp/subpilot-build/Products"
 OBJROOT_DIR="/tmp/subpilot-build/Intermediates"
 
