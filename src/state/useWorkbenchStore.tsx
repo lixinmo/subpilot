@@ -41,6 +41,8 @@ import {
   SavedPlatformAccount,
   SubscriptionChannel,
   UrgencyFilter,
+  UrgentAccountPerspective,
+  UrgentCustomerViewMode,
   ViewPerspective,
 } from '../types/models';
 import {
@@ -175,6 +177,8 @@ interface WorkbenchContextValue {
   productFilter: ProductFilter;
   perspective: ViewPerspective;
   urgencyFilter: UrgencyFilter;
+  urgentAccountPerspective: UrgentAccountPerspective;
+  urgentCustomerView: UrgentCustomerViewMode;
   focusedGroup: FocusedContextInfo | null;
   platformSummaries: PlatformAccountSummary[];
 
@@ -203,6 +207,8 @@ interface WorkbenchContextValue {
   setProductFilter: (filter: ProductFilter) => void;
   setPerspective: (perspective: ViewPerspective) => void;
   setUrgencyFilter: (filter: UrgencyFilter) => void;
+  setUrgentAccountPerspective: (next: UrgentAccountPerspective) => void;
+  setUrgentCustomerView: (next: UrgentCustomerViewMode) => void;
   setFocusedGroup: (info: FocusedContextInfo | null) => void;
 
   addPlatformAccount: (
@@ -362,7 +368,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
   const [productFilter, setProductFilterState] = useState<ProductFilter>('all');
   const [perspective, setPerspectiveState] =
     useState<ViewPerspective>('by_account');
-  const [urgencyFilter, setUrgencyFilter] = useState<UrgencyFilter>('all');
+  const [urgencyFilter, setUrgencyFilterState] = useState<UrgencyFilter>('all');
+  const [urgentAccountPerspective, setUrgentAccountPerspectiveState] =
+    useState<UrgentAccountPerspective>('by_account');
+  const [urgentCustomerView, setUrgentCustomerViewState] =
+    useState<UrgentCustomerViewMode>('by_expiry');
   const [focusedGroup, setFocusedGroup] = useState<FocusedContextInfo | null>(
     null
   );
@@ -589,6 +599,27 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     setPerspectiveState(next);
     setFocusedGroup(null);
   }, []);
+
+  const setUrgencyFilter = useCallback((next: UrgencyFilter) => {
+    setUrgencyFilterState(next);
+    setFocusedGroup(null);
+  }, []);
+
+  const setUrgentAccountPerspective = useCallback(
+    (next: UrgentAccountPerspective) => {
+      setUrgentAccountPerspectiveState(next);
+      setFocusedGroup(null);
+    },
+    []
+  );
+
+  const setUrgentCustomerView = useCallback(
+    (next: UrgentCustomerViewMode) => {
+      setUrgentCustomerViewState(next);
+      setFocusedGroup(null);
+    },
+    []
+  );
 
   const addPlatformAccount = useCallback(
     async (platformType: PaymentPlatform, platformAccount: string) => {
@@ -2543,6 +2574,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       productFilter,
       perspective,
       urgencyFilter,
+      urgentAccountPerspective,
+      urgentCustomerView,
       focusedGroup,
       platformSummaries,
       dashboardFinanceScope,
@@ -2558,6 +2591,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       setProductFilter,
       setPerspective,
       setUrgencyFilter,
+      setUrgentAccountPerspective,
+      setUrgentCustomerView,
       setFocusedGroup,
       addPlatformAccount,
       deletePlatformAccount,
@@ -2599,6 +2634,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       productFilter,
       perspective,
       urgencyFilter,
+      urgentAccountPerspective,
+      urgentCustomerView,
       focusedGroup,
       platformSummaries,
       dashboardFinanceScope,
@@ -2613,6 +2650,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       syncBusy,
       setProductFilter,
       setPerspective,
+      setUrgencyFilter,
+      setUrgentAccountPerspective,
+      setUrgentCustomerView,
       addPlatformAccount,
       deletePlatformAccount,
       upsertAccount,

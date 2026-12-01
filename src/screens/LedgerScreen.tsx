@@ -302,6 +302,9 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
               <Text style={styles.netLabel}>账本净收益（折合人民币）</Text>
               <Pressable onPress={toggleDisplayCurrency}>
                 <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.76}
                   style={[
                     styles.netBigValue,
                     totals.netProfitCNY >= 0
@@ -368,7 +371,12 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                   总收入 ({totals.incomeCount}笔)
                 </Text>
               </View>
-              <Text numberOfLines={1} style={styles.incValueText}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.74}
+                style={styles.incValueText}
+              >
                 {totals.incomeText}
               </Text>
               <Text numberOfLines={1} style={styles.incExpFoot}>
@@ -393,7 +401,12 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                   总支出 ({totals.expenseCount}笔)
                 </Text>
               </View>
-              <Text numberOfLines={1} style={styles.expValueText}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.74}
+                style={styles.expValueText}
+              >
                 {totals.expenseText}
               </Text>
               <Text numberOfLines={1} style={styles.incExpFoot}>

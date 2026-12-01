@@ -313,23 +313,23 @@ export const VacancyScreen: React.FC<VacancyScreenProps> = ({
                               { color: svcMeta.badgeColor },
                             ]}
                           >
-                            {svcMeta.name}
+                            {svcMeta.shortName}
                           </Text>
                         </View>
 
                         {item.kind === 'antigravity_seat' ? (
                           <View style={styles.vacancyCountBadgePurple}>
                             <Text style={styles.vacancyCountTextPurple}>
-                              还差 {item.emptyCount} 人满车 ({item.occupiedCount}/
+                              差 {item.emptyCount} 席 ({item.occupiedCount}/
                               {item.capacityCount})
                             </Text>
                           </View>
                         ) : (
                           <View style={styles.vacancyCountBadgeAmber}>
                             <Text style={styles.vacancyCountTextAmber}>
-                              闲置未售
+                              未售
                               {service.type === 'flow'
-                                ? ` · ${service.flowMode === 'login' ? '登号' : '拉家庭组'}`
+                                ? `·${service.flowMode === 'login' ? '登号' : '家庭组'}`
                                 : ''}
                             </Text>
                           </View>
@@ -358,8 +358,8 @@ export const VacancyScreen: React.FC<VacancyScreenProps> = ({
                           ]}
                         >
                           {renewalStatus.daysLeft > 0
-                            ? `剩 ${renewalStatus.daysLeft} 天过期`
-                            : renewalStatus.label}
+                            ? `剩 ${renewalStatus.daysLeft} 天`
+                            : renewalStatus.shortLabel}
                         </Text>
                       </View>
                     </View>
@@ -372,17 +372,25 @@ export const VacancyScreen: React.FC<VacancyScreenProps> = ({
                         }}
                         style={styles.accInfoCol}
                       >
-                        <Text numberOfLines={1} style={styles.accTitleText}>
-                          {account.alias
-                            ? `${account.alias} · ${account.accountEmail}`
-                            : account.accountEmail}
-                        </Text>
+                        <View style={styles.accTitleInline}>
+                          <Image
+                            source={prodMeta.logo}
+                            style={styles.svcLogo}
+                            resizeMode="contain"
+                          />
+                          <Text numberOfLines={1} style={styles.accTitleText}>
+                            {account.alias || account.accountEmail}
+                          </Text>
+                          <View style={styles.accTierMiniPill}>
+                            <Text style={styles.accTierMiniText}>
+                              {account.tier}
+                            </Text>
+                          </View>
+                        </View>
                         <Text numberOfLines={1} style={styles.accSubText}>
-                          {prodMeta.name} {account.tier} · 账号到期{' '}
+                          {account.alias ? `${account.accountEmail} · ` : ''}到期{' '}
                           {account.renewalDate}
-                          {isAccountExpiryCritical
-                            ? '（与服务到期一致）'
-                            : ''}
+                          {isAccountExpiryCritical ? ' (随号)' : ''}
                         </Text>
 
                         {item.kind === 'antigravity_seat' && (
@@ -779,10 +787,28 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 3,
   },
+  accTitleInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5.5,
+  },
   accTitleText: {
     fontSize: 13.5,
     fontWeight: '700',
     color: THEME.textPrimary,
+    flexShrink: 1,
+  },
+  accTierMiniPill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    flexShrink: 0,
+  },
+  accTierMiniText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#334155',
   },
   accSubText: {
     fontSize: 11.5,

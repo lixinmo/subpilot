@@ -462,20 +462,40 @@ export const BackfillWizardModal: React.FC<BackfillWizardModalProps> = ({
                         resizeMode="contain"
                       />
                       <Text numberOfLines={1} style={styles.refMainTitle}>
-                        {account.alias
-                          ? `${account.alias} · ${account.accountEmail}`
-                          : account.accountEmail}
+                        {account.alias || account.accountEmail}
                       </Text>
                       <View style={styles.tierBadge}>
                         <Text style={styles.tierBadgeText}>{account.tier}</Text>
                       </View>
                     </View>
 
-                    <Text numberOfLines={2} style={styles.refMetaText}>
-                      渠道：{platMeta.shortLabel} → {chMeta.label} (
-                      {account.platformAccount || '未绑平台号'}) · 当前挂载{' '}
-                      {custCount} 客
-                    </Text>
+                    {account.alias ? (
+                      <Text numberOfLines={1} style={styles.refMetaText}>
+                        {account.accountEmail}
+                      </Text>
+                    ) : null}
+
+                    <View style={styles.refRouteLine}>
+                      <Image
+                        source={platMeta.logo}
+                        style={styles.miniLogo}
+                        resizeMode="contain"
+                      />
+                      <Text numberOfLines={1} style={styles.refRouteAccountText}>
+                        {account.platformAccount || '未绑平台号'}
+                      </Text>
+                      <Ionicons
+                        name="arrow-forward"
+                        size={10.5}
+                        color={THEME.textMuted}
+                      />
+                      <Image
+                        source={chMeta.logo}
+                        style={styles.miniLogo}
+                        resizeMode="contain"
+                      />
+                      <Text style={styles.refMetaText}>· 在车 {custCount} 客</Text>
+                    </View>
 
                     <View style={styles.refStatusRow}>
                       <Text style={styles.refHighlightText}>
@@ -755,6 +775,17 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: THEME.textSecondary,
     lineHeight: 16,
+  },
+  refRouteLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  refRouteAccountText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: THEME.textPrimary,
+    flexShrink: 1,
   },
   refStatusRow: {
     flexDirection: 'row',

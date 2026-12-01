@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   Share,
@@ -862,21 +863,26 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
                                   }
                                   style={styles.svcItemRow}
                                 >
-                                  <View style={{ flex: 1, gap: 2 }}>
-                                    <View style={styles.svcItemTop}>
+                                  <View style={styles.svcItemTop}>
+                                    <View style={styles.svcItemLeftTitle}>
                                       <View
                                         style={[
                                           styles.miniSvcBadge,
                                           { backgroundColor: sm.badgeBg },
                                         ]}
                                       >
+                                        <Image
+                                          source={pm.logo}
+                                          style={styles.miniProdLogo}
+                                          resizeMode="contain"
+                                        />
                                         <Text
                                           style={[
                                             styles.miniSvcBadgeText,
                                             { color: sm.badgeColor },
                                           ]}
                                         >
-                                          {pm.name} · {sm.name}
+                                          {sm.shortName}
                                         </Text>
                                       </View>
                                       <Text
@@ -887,56 +893,81 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
                                           ref.account.accountEmail}
                                       </Text>
                                     </View>
-                                    <Text style={styles.svcDateText}>
-                                      {bound
-                                        ? `${
-                                            used ? `${used.label} · ` : ''
-                                          }随号剩余: ${st.label} (${
-                                            ref.effectiveExpiryDate
-                                          })`
-                                        : `到期: ${ref.effectiveExpiryDate} (${st.label})`}
-                                    </Text>
+
+                                    <View style={styles.svcTopRight}>
+                                      <Text style={styles.svcPriceText}>
+                                        {formatMoney(
+                                          ref.customer.price,
+                                          ref.customer.currency,
+                                          currencySettings
+                                        )}
+                                      </Text>
+                                      <View
+                                        style={[
+                                          styles.svcStatusPill,
+                                          { backgroundColor: st.bgColor },
+                                        ]}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.svcStatusPillText,
+                                            { color: st.textColor },
+                                          ]}
+                                        >
+                                          {st.shortLabel}
+                                        </Text>
+                                      </View>
+                                    </View>
                                   </View>
 
-                                  <View style={styles.svcRightActions}>
-                                    <Text style={styles.svcPriceText}>
-                                      {formatMoney(
-                                        ref.customer.price,
-                                        ref.customer.currency,
-                                        currencySettings
-                                      )}
+                                  <View style={styles.svcItemBottom}>
+                                    <Text
+                                      numberOfLines={1}
+                                      style={styles.svcDateText}
+                                    >
+                                      {bound
+                                        ? `随号 ${ref.effectiveExpiryDate}${
+                                            used ? ` · ${used.label}` : ''
+                                          }`
+                                        : `到期 ${ref.effectiveExpiryDate}`}
+                                      {ref.account.alias
+                                        ? ` · ${ref.account.accountEmail}`
+                                        : ''}
                                     </Text>
-                                    <Pressable
-                                      onPress={(e) => {
-                                        e.stopPropagation();
-                                        triggerImpactHaptic();
-                                        quickRenewCustomer(
-                                          ref.account.id,
-                                          ref.service.id,
-                                          ref.customer.id,
-                                          1
-                                        );
-                                      }}
-                                      style={styles.plusBtn}
-                                    >
-                                      <Text style={styles.plusBtnText}>
-                                        +1月
-                                      </Text>
-                                    </Pressable>
-                                    <Pressable
-                                      onPress={(e) => {
-                                        e.stopPropagation();
-                                        triggerSelectionHaptic();
-                                        onOffboardCustomer(
-                                          ref.account,
-                                          ref.service,
-                                          ref.customer
-                                        );
-                                      }}
-                                      style={styles.offBtn}
-                                    >
-                                      <Text style={styles.offBtnText}>下车</Text>
-                                    </Pressable>
+
+                                    <View style={styles.svcRightActions}>
+                                      <Pressable
+                                        onPress={(e) => {
+                                          e.stopPropagation();
+                                          triggerImpactHaptic();
+                                          quickRenewCustomer(
+                                            ref.account.id,
+                                            ref.service.id,
+                                            ref.customer.id,
+                                            1
+                                          );
+                                        }}
+                                        style={styles.plusBtn}
+                                      >
+                                        <Text style={styles.plusBtnText}>
+                                          +1月
+                                        </Text>
+                                      </Pressable>
+                                      <Pressable
+                                        onPress={(e) => {
+                                          e.stopPropagation();
+                                          triggerSelectionHaptic();
+                                          onOffboardCustomer(
+                                            ref.account,
+                                            ref.service,
+                                            ref.customer
+                                          );
+                                        }}
+                                        style={styles.offBtn}
+                                      >
+                                        <Text style={styles.offBtnText}>下车</Text>
+                                      </Pressable>
+                                    </View>
                                   </View>
                                 </Pressable>
                               );
@@ -1328,7 +1359,7 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     fontWeight: '800',
     color: THEME.textPrimary,
-    maxWidth: 135,
+    flexShrink: 1,
   },
   activeTag: {
     backgroundColor: '#ECFDF5',
@@ -1499,15 +1530,17 @@ const styles = StyleSheet.create({
   },
   financeSummaryRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     backgroundColor: '#F8FAFC',
     borderRadius: 11,
     paddingVertical: 8,
-    paddingHorizontal: 8,
-    gap: 6,
+    paddingHorizontal: 10,
+    rowGap: 8,
+    columnGap: 10,
   },
   finCell: {
-    flex: 1,
-    alignItems: 'center',
+    width: '47%',
+    flexGrow: 1,
     gap: 2,
   },
   finCellLabel: {
@@ -1568,9 +1601,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   svcItemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+    gap: 5,
     backgroundColor: '#F8FAFC',
     borderRadius: 11,
     paddingHorizontal: 10,
@@ -1581,12 +1612,29 @@ const styles = StyleSheet.create({
   svcItemTop: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  svcItemLeftTitle: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
+    flex: 1,
+    minWidth: 0,
   },
   miniSvcBadge: {
-    paddingHorizontal: 6.5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 5,
+    flexShrink: 0,
+  },
+  miniProdLogo: {
+    width: 11.5,
+    height: 11.5,
+    borderRadius: 2.5,
   },
   miniSvcBadgeText: {
     fontSize: 10.5,
@@ -1594,24 +1642,46 @@ const styles = StyleSheet.create({
   },
   svcAccName: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '700',
     color: THEME.textPrimary,
+  },
+  svcTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  svcStatusPill: {
+    paddingHorizontal: 5.5,
+    paddingVertical: 2,
+    borderRadius: 5.5,
+  },
+  svcStatusPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  svcItemBottom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   svcDateText: {
     fontSize: 11,
     color: THEME.textSecondary,
+    flex: 1,
   },
   svcRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+    flexShrink: 0,
   },
   svcPriceText: {
     fontSize: 12.5,
     fontWeight: '800',
     color: '#059669',
-    marginRight: 2,
   },
   plusBtn: {
     backgroundColor: '#4F46E5',

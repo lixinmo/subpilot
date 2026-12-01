@@ -199,6 +199,19 @@ export type ProductFilter = 'all' | AIProductId;
 export type UrgencyFilter = 'all' | 'urgent_account' | 'urgent_customer';
 
 /**
+ * 点击左上角「账号待续费」后的专属分类维度：按 AI 账号 vs 按平台号
+ */
+export type UrgentAccountPerspective = 'by_account' | 'by_platform';
+
+/**
+ * 点击右上角「客户待续费」后的排序与聚类维度：
+ * - by_expiry: 按到期时间（每项待续费服务独立，按到期先后排序）
+ * - by_account: 按 AI 账号聚类（内部按到期时间排序，同时间优先聚集相同服务）
+ * - by_service: 按服务聚类（内部按到期时间排序，同时间优先聚集相同 AI 账号）
+ */
+export type UrgentCustomerViewMode = 'by_expiry' | 'by_account' | 'by_service';
+
+/**
  * 顶部概览收支框切换维度：当期在车 vs 账本累计总计
  */
 export type DashboardFinanceScope = 'current' | 'ledger';

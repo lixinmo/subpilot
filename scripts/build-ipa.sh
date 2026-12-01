@@ -7,7 +7,7 @@ rm -f "$CLEAN_LINK"
 ln -s "$REAL_ROOT" "$CLEAN_LINK"
 PROJECT_ROOT="$CLEAN_LINK"
 
-if [ -d "/tmp/pod-env" ]; then
+if [ -x "/tmp/pod-env/bin/gem" ]; then
   export GEM_HOME="$(/tmp/pod-env/bin/gem environment gemdir)"
   export GEM_PATH="$(/tmp/pod-env/bin/gem environment gempath)"
   export PATH="/tmp/pod-env/bin:$GEM_HOME/bin:/tmp/pod-env/share/rubygems/bin:$PATH"

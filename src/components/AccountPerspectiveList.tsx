@@ -139,11 +139,16 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
         );
         const mergedStats = countMergedCustomersForStats(accCustomerRefs);
 
+        const leftAccentColor =
+          urgencyFilter === 'urgent_account' && renewal.isUrgent
+            ? renewal.textColor
+            : productMeta.accent;
+
         const focusPayload: FocusedContextInfo = {
           id: account.id,
           title: account.alias || account.accountEmail,
           subtitle: `${productMeta.name} ${account.tier} · ${renewal.shortLabel}`,
-          accentColor: productMeta.accent,
+          accentColor: leftAccentColor,
           accountCount: 1,
           customerCount: mergedStats.uniqueCustomerCount,
           urgentAccountCount: renewal.isUrgent ? 1 : 0,
@@ -160,7 +165,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
               style={[
                 styles.card,
                 isFocused && {
-                  borderColor: productMeta.accent,
+                  borderColor: leftAccentColor,
                   shadowOpacity: 0.11,
                 },
               ]}
@@ -168,7 +173,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
               <View
                 style={[
                   styles.leftBar,
-                  { backgroundColor: productMeta.accent },
+                  { backgroundColor: leftAccentColor },
                   isFocused && { width: 5 },
                 ]}
               />
@@ -184,8 +189,11 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                   <View style={styles.productBadges}>
                     <View
                       style={[
-                        styles.productTag,
-                        { backgroundColor: productMeta.accentSoft },
+                        styles.productLogoBadge,
+                        {
+                          backgroundColor: productMeta.accentSoft,
+                          borderColor: productMeta.accentBorder,
+                        },
                       ]}
                     >
                       <Image
@@ -193,14 +201,6 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                         style={styles.productTagLogo}
                         resizeMode="contain"
                       />
-                      <Text
-                        style={[
-                          styles.productTagText,
-                          { color: productMeta.accent },
-                        ]}
-                      >
-                        {productMeta.name}
-                      </Text>
                     </View>
 
                     <View style={styles.tierTag}>
@@ -264,79 +264,84 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                   </View>
                 </View>
 
-                <View style={styles.identityRow}>
-                  <View style={styles.identityLeft}>
-                    <Ionicons
-                      name="person-circle-outline"
-                      size={15.5}
-                      color={productMeta.accent}
-                    />
-                    <Text numberOfLines={1} style={styles.accountPrimaryTitle}>
-                      {account.alias
-                        ? `${account.alias} · ${account.accountEmail}`
-                        : account.accountEmail}
-                    </Text>
+                <View style={styles.identityBlock}>
+                  <View style={styles.identityRow}>
+                    <View style={styles.identityLeft}>
+                      <Ionicons
+                        name="person-circle-outline"
+                        size={15.5}
+                        color={productMeta.accent}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        style={styles.accountPrimaryTitle}
+                      >
+                        {account.alias || account.accountEmail}
+                      </Text>
+                    </View>
+                    <View style={styles.datePillInline}>
+                      <Ionicons
+                        name="calendar-clear-outline"
+                        size={11}
+                        color={THEME.textMuted}
+                      />
+                      <Text style={styles.dateExactText}>
+                        {account.renewalDate}
+                      </Text>
+                    </View>
                   </View>
-                  <View style={styles.datePillInline}>
-                    <Ionicons
-                      name="calendar-clear-outline"
-                      size={11}
-                      color={THEME.textMuted}
-                    />
-                    <Text style={styles.dateExactText}>
-                      {account.renewalDate}
+                  {account.alias ? (
+                    <Text numberOfLines={1} style={styles.accountSubEmailText}>
+                      {account.accountEmail}
                     </Text>
-                  </View>
+                  ) : null}
                 </View>
 
                 <View style={styles.channelBar}>
-                  <View
-                    style={[
-                      styles.platformChip,
-                      {
-                        backgroundColor: platformMeta.bg,
-                        borderColor: platformMeta.border,
-                      },
-                    ]}
-                  >
-                    <Image
-                      source={platformMeta.logo}
-                      style={styles.channelLogo}
-                      resizeMode="contain"
-                    />
-                    <Text
+                  <View style={styles.platformSide}>
+                    <View
                       style={[
-                        styles.platformChipText,
-                        { color: platformMeta.tint },
+                        styles.platformLogoBadge,
+                        {
+                          backgroundColor: platformMeta.bg,
+                          borderColor: platformMeta.border,
+                        },
                       ]}
                     >
-                      {platformMeta.shortLabel}
+                      <Image
+                        source={platformMeta.logo}
+                        style={styles.channelLogo}
+                        resizeMode="contain"
+                      />
+                    </View>
+
+                    <Text numberOfLines={1} style={styles.platformAccText}>
+                      {account.platformAccount || '未绑平台号'}
                     </Text>
+
+                    {account.platformAccount && sharedCount > 1 ? (
+                      <View style={styles.sharedCountBadge}>
+                        <Text style={styles.sharedCountText}>
+                          {sharedCount}号
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
 
-                  <Ionicons
-                    name="arrow-forward"
-                    size={11}
-                    color={THEME.textMuted}
-                  />
-
-                  <View style={styles.routeChip}>
-                    <Image
-                      source={channelMeta.logo}
-                      style={styles.channelLogo}
-                      resizeMode="contain"
+                  <View style={styles.channelRightSide}>
+                    <Ionicons
+                      name="arrow-forward"
+                      size={11}
+                      color={THEME.textMuted}
                     />
-                    <Text numberOfLines={1} style={styles.routeChipText}>
-                      {channelMeta.label}
-                    </Text>
+                    <View style={styles.routeLogoBadge}>
+                      <Image
+                        source={channelMeta.logo}
+                        style={styles.channelLogo}
+                        resizeMode="contain"
+                      />
+                    </View>
                   </View>
-
-                  <Text numberOfLines={1} style={styles.platformAccText}>
-                    {account.platformAccount || '未绑平台号'}
-                    {account.platformAccount && sharedCount > 1
-                      ? ` (${sharedCount}号)`
-                      : ''}
-                  </Text>
                 </View>
 
                 {!expanded && (
@@ -624,12 +629,10 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
 
                                 const metaParts: string[] = [];
                                 if (boundToAccount) {
+                                  metaParts.push(`随号 ${effExpiry}`);
                                   if (usedInfo) {
                                     metaParts.push(usedInfo.label);
                                   }
-                                  metaParts.push(
-                                    `随号剩余: ${cStatus.label}`
-                                  );
                                 } else {
                                   metaParts.push(`到期 ${cust.renewalDate}`);
                                 }
@@ -646,7 +649,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                     }}
                                     style={styles.customerRow}
                                   >
-                                    <View style={styles.customerLeft}>
+                                    <View style={styles.customerTopLine}>
                                       <View style={styles.customerNameLine}>
                                         <Ionicons
                                           name="person-outline"
@@ -667,85 +670,91 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                               >
                                                 {cust.flowMode === 'login'
                                                   ? '登号'
-                                                  : '拉家庭组'}
+                                                  : '家庭组'}
                                               </Text>
                                             </View>
                                           )}
                                       </View>
+
+                                      <View style={styles.customerTopRight}>
+                                        <Pressable
+                                          hitSlop={6}
+                                          onPress={(e) => {
+                                            e.stopPropagation();
+                                            toggleDisplayCurrency();
+                                          }}
+                                        >
+                                          <Text style={styles.customerPrice}>
+                                            {formatMoney(
+                                              cust.price,
+                                              cust.currency,
+                                              currencySettings
+                                            )}
+                                          </Text>
+                                        </Pressable>
+                                        <View
+                                          style={[
+                                            styles.custUrgencyPill,
+                                            { backgroundColor: cStatus.bgColor },
+                                          ]}
+                                        >
+                                          <Text
+                                            style={[
+                                              styles.custUrgencyText,
+                                              { color: cStatus.textColor },
+                                            ]}
+                                          >
+                                            {cStatus.shortLabel}
+                                          </Text>
+                                        </View>
+                                      </View>
+                                    </View>
+
+                                    <View style={styles.customerBottomLine}>
                                       <Text
                                         numberOfLines={1}
                                         style={styles.customerMetaText}
                                       >
                                         {metaParts.join(' · ')}
                                       </Text>
-                                    </View>
 
-                                    <View style={styles.customerRight}>
-                                      <Pressable
-                                        hitSlop={6}
-                                        onPress={(e) => {
-                                          e.stopPropagation();
-                                          toggleDisplayCurrency();
-                                        }}
-                                      >
-                                        <Text style={styles.customerPrice}>
-                                          {formatMoney(
-                                            cust.price,
-                                            cust.currency,
-                                            currencySettings
-                                          )}
-                                        </Text>
-                                      </Pressable>
-                                      <View
-                                        style={[
-                                          styles.custUrgencyPill,
-                                          { backgroundColor: cStatus.bgColor },
-                                        ]}
-                                      >
-                                        <Text
-                                          style={[
-                                            styles.custUrgencyText,
-                                            { color: cStatus.textColor },
-                                          ]}
+                                      <View style={styles.customerActionBtns}>
+                                        <Pressable
+                                          hitSlop={5}
+                                          onPress={(e) => {
+                                            e.stopPropagation();
+                                            triggerImpactHaptic();
+                                            quickRenewCustomer(
+                                              account.id,
+                                              svc.id,
+                                              cust.id,
+                                              1
+                                            );
+                                          }}
+                                          style={styles.plusMonthChip}
                                         >
-                                          {cStatus.shortLabel}
-                                        </Text>
+                                          <Text style={styles.plusMonthText}>
+                                            +1月
+                                          </Text>
+                                        </Pressable>
+                                        <Pressable
+                                          hitSlop={5}
+                                          onPress={(e) => {
+                                            e.stopPropagation();
+                                            triggerSelectionHaptic();
+                                            onOffboardCustomer(
+                                              account,
+                                              svc,
+                                              cust
+                                            );
+                                          }}
+                                          style={styles.offboardChip}
+                                        >
+                                          <Text style={styles.offboardChipText}>
+                                            下车
+                                          </Text>
+                                        </Pressable>
                                       </View>
-                                      <Pressable
-                                        hitSlop={5}
-                                        onPress={(e) => {
-                                          e.stopPropagation();
-                                          triggerImpactHaptic();
-                                          quickRenewCustomer(
-                                            account.id,
-                                            svc.id,
-                                            cust.id,
-                                            1
-                                          );
-                                        }}
-                                        style={styles.plusMonthChip}
-                                      >
-                                        <Text style={styles.plusMonthText}>
-                                          +1月
-                                        </Text>
-                                      </Pressable>
-                                      <Pressable
-                                        hitSlop={5}
-                                        onPress={(e) => {
-                                          e.stopPropagation();
-                                          triggerSelectionHaptic();
-                                          onOffboardCustomer(
-                                            account,
-                                            svc,
-                                            cust
-                                          );
-                                        }}
-                                        style={styles.offboardChip}
-                                      >
-                                        <Text style={styles.offboardChipText}>
-                                          下车
-                                        </Text>
-                                      </Pressable>
                                     </View>
                                   </Pressable>
                                 );
@@ -829,22 +838,18 @@ const styles = StyleSheet.create({
     gap: 5.5,
     flexShrink: 1,
   },
-  productTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4.5,
-    paddingHorizontal: 7.5,
-    paddingVertical: 3,
+  productLogoBadge: {
+    width: 22,
+    height: 22,
     borderRadius: 6,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   productTagLogo: {
-    width: 13.5,
-    height: 13.5,
+    width: 14,
+    height: 14,
     borderRadius: 3,
-  },
-  productTagText: {
-    fontSize: 11.5,
-    fontWeight: '800',
   },
   tierTag: {
     flexDirection: 'row',
@@ -890,6 +895,9 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  identityBlock: {
+    gap: 2,
+  },
   identityRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -909,6 +917,11 @@ const styles = StyleSheet.create({
     color: THEME.textPrimary,
     flex: 1,
   },
+  accountSubEmailText: {
+    fontSize: 11.5,
+    color: THEME.textSecondary,
+    paddingLeft: 20.5,
+  },
   datePillInline: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -923,22 +936,29 @@ const styles = StyleSheet.create({
   channelBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5.5,
+    justifyContent: 'space-between',
+    gap: 8,
     backgroundColor: '#F8FAFC',
     paddingHorizontal: 8.5,
-    paddingVertical: 6,
+    paddingVertical: 5.5,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#F1F5F9',
   },
-  platformChip: {
+  platformSide: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4.5,
-    paddingHorizontal: 6.5,
-    paddingVertical: 2.5,
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  platformLogoBadge: {
+    width: 22,
+    height: 22,
     borderRadius: 6,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   channelLogo: {
@@ -946,34 +966,39 @@ const styles = StyleSheet.create({
     height: 14.5,
     borderRadius: 3.5,
   },
-  platformChipText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  routeChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4.5,
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    maxWidth: 145,
-  },
-  routeChipText: {
-    fontSize: 11,
-    fontWeight: '700',
+  platformAccText: {
+    fontSize: 12,
     color: THEME.textPrimary,
     flexShrink: 1,
-  },
-  platformAccText: {
-    fontSize: 11,
-    color: THEME.textSecondary,
-    flex: 1,
-    textAlign: 'right',
     fontWeight: '600',
+  },
+  sharedCountBadge: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    flexShrink: 0,
+  },
+  sharedCountText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  channelRightSide: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  routeLogoBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   collapsedFooter: {
     flexDirection: 'row',
@@ -1150,26 +1175,26 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   customerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 9.5,
-    paddingVertical: 8.5,
+    paddingVertical: 8,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#EEF2F6',
-    gap: 6,
+    gap: 5,
   },
-  customerLeft: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
+  customerTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   customerNameLine: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+    flex: 1,
+    minWidth: 0,
   },
   customerName: {
     fontSize: 13,
@@ -1182,20 +1207,34 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5.5,
     paddingVertical: 1.5,
     borderRadius: 5,
+    flexShrink: 0,
   },
   custSubBadgeText: {
     fontSize: 10,
     fontWeight: '700',
     color: '#2563EB',
   },
+  customerTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  customerBottomLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   customerMetaText: {
     fontSize: 11,
     color: THEME.textMuted,
+    flex: 1,
   },
-  customerRight: {
+  customerActionBtns: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4.5,
+    gap: 5,
     flexShrink: 0,
   },
   customerPrice: {

@@ -33,23 +33,24 @@ import {
   PlatformDeleteTarget,
 } from '../components/PlatformDeleteModal';
 import { TopLinkedDashboard } from '../components/TopLinkedDashboard';
-import { UrgentTimelineList } from '../components/UrgentTimelineList';
+import {
+  buildPlatformRenewalBuckets,
+  UrgentPlatformRenewalList,
+} from '../components/UrgentPlatformRenewalList';
+import {
+  buildUrgentCustomerAccountClusters,
+  buildUrgentCustomerServiceClusters,
+  collectUrgentCustomerItems,
+  UrgentTimelineList,
+} from '../components/UrgentTimelineList';
 import { IoniconName, THEME } from '../constants/catalog';
 import { FocusedContextInfo, useWorkbench } from '../state/useWorkbenchStore';
 import {
   AccountPresetDraft,
-  AccountServiceSlot,
   AIAccount,
-  CustomerIdentityFields,
-  CustomerSubscription,
   MainTabId,
 } from '../types/models';
-import { countMergedCustomersForStats } from '../utils/customerIdentity';
-import {
-  getEffectiveCustomerRenewalDate,
-  getRenewalStatus,
-  parseDateString,
-} from '../utils/formatters';
+import { parseDateString } from '../utils/formatters';
 import { analyzeAccountVacancies } from '../utils/vacancyHelper';
 import { CustomersScreen } from './CustomersScreen';
 import { LedgerScreen } from './LedgerScreen';
@@ -67,28 +68,28 @@ const TAB_META: Record<
 > = {
   workbench: {
     title: '订阅工作台',
-    subtitle: 'Gemini · ChatGPT 续费与服务管理',
+    subtitle: '续费日程与服务管理',
     tabLabel: '工作台',
     icon: 'layers-outline',
     activeIcon: 'layers',
   },
   vacancies: {
     title: '待售空位提醒',
-    subtitle: '未售服务倒计时 · 家庭组缺位与余量',
+    subtitle: '未售倒计时与空缺席位',
     tabLabel: '空位提醒',
     icon: 'megaphone-outline',
     activeIcon: 'megaphone',
   },
   customers: {
     title: '客户档案库',
-    subtitle: '强绑定同客归并 · 多备注/谷歌号维系 · 冲突检查',
+    subtitle: '同客归并 · 维系与冲突核对',
     tabLabel: '客户档案',
     icon: 'people-outline',
     activeIcon: 'people',
   },
   ledger: {
     title: '收支总账本',
-    subtitle: '总账 · 按日收入明细 · 成本支出明细',
+    subtitle: '总账 · 收支与退费流水',
     tabLabel: '收支账本',
     icon: 'receipt-outline',
     activeIcon: 'receipt',
@@ -107,6 +108,8 @@ export const WorkbenchScreen: React.FC = () => {
     productFilter,
     perspective,
     urgencyFilter,
+    urgentAccountPerspective,
+    urgentCustomerView,
     focusedGroup,
     setFocusedGroup,
     cloudSession,
@@ -130,35 +133,56 @@ export const WorkbenchScreen: React.FC = () => {
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [rateModalOpen, setRateModalOpen] = useState(false);
 
+  const allSortedAccounts = useMemo(
+    () =>
+      [...accounts].sort((a, b) => {
+        const diff =
+          parseDateString(a.renewalDate).getTime() -
+          parseDateString(b.renewalDate).getTime();
+        if (diff !== 0) return diff;
+        return (a.alias || a.accountEmail).localeCompare(
+          b.alias || b.accountEmail
+        );
+      }),
+    [accounts]
+  );
+
   const visibleAccounts = useMemo(() => {
-    let base =
+    if (urgencyFilter === 'urgent_account') {
+      return allSortedAccounts;
+    }
+
+    const base =
       productFilter === 'all'
         ? accounts
         : accounts.filter((a) => a.product === productFilter);
-
-    if (urgencyFilter === 'urgent_account') {
-      base = base.filter((a) => getRenewalStatus(a.renewalDate).isUrgent);
-    } else if (urgencyFilter === 'urgent_customer') {
-      base = base.filter((a) =>
-        a.services.some((s) =>
-          s.customers.some(
-            (c) =>
-              getRenewalStatus(
-                getEffectiveCustomerRenewalDate(c, s.type, a.renewalDate)
-              ).isUrgent
-          )
-        )
-      );
-    }
 
     return [...base].sort(
       (a, b) =>
         parseDateString(a.renewalDate).getTime() -
         parseDateString(b.renewalDate).getTime()
     );
-  }, [accounts, productFilter, urgencyFilter]);
+  }, [accounts, allSortedAccounts, productFilter, urgencyFilter]);
 
   const currentCardIds = useMemo(() => {
+    if (urgencyFilter === 'urgent_account') {
+      if (urgentAccountPerspective === 'by_account') {
+        return allSortedAccounts.map((a) => a.id);
+      }
+      return buildPlatformRenewalBuckets(allSortedAccounts).map((b) => b.id);
+    }
+
+    if (urgencyFilter === 'urgent_customer') {
+      if (urgentCustomerView === 'by_expiry') {
+        return [];
+      }
+      const urgentItems = collectUrgentCustomerItems(accounts, productFilter);
+      if (urgentCustomerView === 'by_account') {
+        return buildUrgentCustomerAccountClusters(urgentItems).map((c) => c.id);
+      }
+      return buildUrgentCustomerServiceClusters(urgentItems).map((c) => c.id);
+    }
+
     if (perspective === 'by_account') {
       return visibleAccounts.map((a) => a.id);
     }
@@ -183,21 +207,38 @@ export const WorkbenchScreen: React.FC = () => {
     }
     return Array.from(platKeys);
   }, [
+    urgencyFilter,
+    urgentAccountPerspective,
+    urgentCustomerView,
+    accounts,
+    allSortedAccounts,
     perspective,
     visibleAccounts,
     platformSummaries,
     productFilter,
-    urgencyFilter,
   ]);
 
   useEffect(() => {
     if (!isReady) return;
     const nextMap: Record<string, boolean> = {};
     currentCardIds.forEach((id, idx) => {
-      nextMap[id] = urgencyFilter !== 'all' ? true : idx < 2;
+      if (urgencyFilter === 'urgent_account') {
+        nextMap[id] = false;
+      } else if (urgencyFilter === 'urgent_customer') {
+        nextMap[id] = true;
+      } else {
+        nextMap[id] = idx < 2;
+      }
     });
     setExpandedIds(nextMap);
-  }, [isReady, perspective, productFilter, urgencyFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    isReady,
+    perspective,
+    productFilter,
+    urgencyFilter,
+    urgentAccountPerspective,
+    urgentCustomerView,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 底部导航角标：工作台不显示待续费角标；客户档案仅在存在资料冲突时显示冲突数；空位提醒保留重点未售数
   const navBadges = useMemo(() => {
@@ -346,10 +387,11 @@ export const WorkbenchScreen: React.FC = () => {
               onToggleExpandAll={handleToggleExpandAll}
             />
 
-            {urgencyFilter !== 'all' ? (
+            {urgencyFilter === 'urgent_customer' ? (
               <UrgentTimelineList
-                mode={urgencyFilter}
                 accounts={accounts}
+                expandedIds={expandedIds}
+                onToggleGroup={handleToggleSingleCard}
                 onEditAccount={(acc) => {
                   setEditingAccount(acc);
                   setPresetAccountDraft(null);
@@ -362,6 +404,39 @@ export const WorkbenchScreen: React.FC = () => {
                   setOffboardTarget({ account, service, customer });
                 }}
               />
+            ) : urgencyFilter === 'urgent_account' ? (
+              urgentAccountPerspective === 'by_account' ? (
+                <AccountPerspectiveList
+                  accounts={allSortedAccounts}
+                  expandedIds={expandedIds}
+                  onToggleCard={handleToggleSingleCard}
+                  onEditAccount={(acc) => {
+                    setEditingAccount(acc);
+                    setPresetAccountDraft(null);
+                    setAccountModalOpen(true);
+                  }}
+                  onAddCustomer={(account, service) => {
+                    setCustomerTarget({ account, service });
+                  }}
+                  onEditCustomer={(account, service, customer) => {
+                    setCustomerTarget({ account, service, customer });
+                  }}
+                  onOffboardCustomer={(account, service, customer) => {
+                    setOffboardTarget({ account, service, customer });
+                  }}
+                />
+              ) : (
+                <UrgentPlatformRenewalList
+                  accounts={allSortedAccounts}
+                  expandedIds={expandedIds}
+                  onToggleGroup={handleToggleSingleCard}
+                  onEditAccount={(acc) => {
+                    setEditingAccount(acc);
+                    setPresetAccountDraft(null);
+                    setAccountModalOpen(true);
+                  }}
+                />
+              )
             ) : perspective === 'by_account' ? (
               <AccountPerspectiveList
                 accounts={visibleAccounts}

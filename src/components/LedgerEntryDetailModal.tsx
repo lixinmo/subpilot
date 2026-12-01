@@ -418,12 +418,13 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
                   <Text style={styles.detailKey}>扣款平台与渠道</Text>
                   <Text selectable style={styles.detailVal}>
                     {[
-                      platMeta?.shortLabel,
+                      platMeta && resolvedContext.platformAccount
+                        ? `${platMeta.shortLabel} (${resolvedContext.platformAccount})`
+                        : platMeta?.shortLabel || resolvedContext.platformAccount,
                       chMeta?.label,
-                      resolvedContext.platformAccount,
                     ]
                       .filter(Boolean)
-                      .join(' · ')}
+                      .join(' → ')}
                   </Text>
                 </View>
               )}

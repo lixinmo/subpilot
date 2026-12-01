@@ -390,7 +390,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                   <View style={styles.titleRow}>
                     <View
                       style={[
-                        styles.groupBadge,
+                        styles.groupLogoBadge,
                         { backgroundColor: bucket.accentSoft },
                       ]}
                     >
@@ -403,18 +403,10 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                       ) : bucket.badgeIcon ? (
                         <Ionicons
                           name={bucket.badgeIcon}
-                          size={13}
+                          size={14}
                           color={bucket.accentColor}
                         />
                       ) : null}
-                      <Text
-                        style={[
-                          styles.groupBadgeText,
-                          { color: bucket.accentColor },
-                        ]}
-                      >
-                        {bucket.badgeText}
-                      </Text>
                     </View>
                     <Text numberOfLines={1} style={styles.groupTitle}>
                       {bucket.title}
@@ -498,12 +490,12 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
 
               <AnimatedCollapsible expanded={expanded}>
                 <View style={styles.groupBody}>
-                  {/* 按平台账号视角专属：展示已开途径 + 按途径新增 + 删除平台号按钮 */}
+                  {/* 按平台账号视角专属：展示已开途径图标 + 按途径新增 + 删除平台号按钮 */}
                   {bucket.platformInfo && (
                     <View style={styles.channelMatrixBox}>
                       <View style={styles.matrixHeaderRow}>
                         <View style={styles.openedIconsRow}>
-                          <Text style={styles.matrixTitle}>已绑途径:</Text>
+                          <Text style={styles.matrixTitle}>已绑:</Text>
                           {bucket.accounts.length === 0 ? (
                             <Text style={styles.emptyHint}>暂无绑定账号</Text>
                           ) : (
@@ -529,10 +521,11 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                     style={styles.openedMiniLogo}
                                     resizeMode="contain"
                                   />
-                                  <Text style={styles.openedMiniText}>
-                                    {slot.shortLabel}
-                                    {count > 1 ? `×${count}` : ''}
-                                  </Text>
+                                  {count > 1 ? (
+                                    <Text style={styles.openedMiniText}>
+                                      ×{count}
+                                    </Text>
+                                  ) : null}
                                 </View>
                               );
                             })
@@ -560,7 +553,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                 color={THEME.danger}
                               />
                               <Text style={styles.deletePlatformChipText}>
-                                删除平台号
+                                删平台号
                               </Text>
                             </Pressable>
                           )}
@@ -570,7 +563,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                               compact
                               value=""
                               options={platformChannelOptions}
-                              customTriggerLabel={`+ 按途径新增 (空${freeChannelCount})`}
+                              customTriggerLabel={`+ 新增途径(空${freeChannelCount})`}
                               menuTitle={`${PLATFORM_CATALOG[bucket.platformInfo.platformType].shortLabel} · 选择订阅途径新增`}
                               minMenuWidth={270}
                               accentColor={bucket.accentColor}
@@ -623,6 +616,26 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                             (r) => r.account.id === acc.id
                           )?.service;
 
+                          const accSubParts: string[] = [];
+                          if (acc.alias) {
+                            accSubParts.push(acc.accountEmail);
+                          }
+                          if (perspective === 'by_service') {
+                            accSubParts.push(
+                              acc.platformAccount || '未绑平台号'
+                            );
+                          }
+                          accSubParts.push(`续费 ${acc.renewalDate}`);
+                          if (matchedSvc?.type === 'antigravity_family') {
+                            accSubParts.push(
+                              `${matchedSvc.customers.length}/${matchedSvc.carSize ?? 5}席`
+                            );
+                          } else if (matchedSvc?.type === 'flow') {
+                            accSubParts.push(
+                              matchedSvc.flowMode === 'login' ? '登号' : '家庭组'
+                            );
+                          }
+
                           return (
                             <Pressable
                               key={acc.id}
@@ -632,8 +645,22 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                               }}
                               style={styles.timelineRow}
                             >
-                              <View style={styles.rowLeft}>
+                              <View style={styles.rowTopLine}>
                                 <View style={styles.rowTitleLine}>
+                                  {perspective === 'by_service' && (
+                                    <>
+                                      <Image
+                                        source={platMeta.logo}
+                                        style={styles.rowChannelLogo}
+                                        resizeMode="contain"
+                                      />
+                                      <Ionicons
+                                        name="arrow-forward"
+                                        size={9.5}
+                                        color={THEME.textMuted}
+                                      />
+                                    </>
+                                  )}
                                   <Image
                                     source={chMeta.logo}
                                     style={styles.rowChannelLogo}
@@ -649,52 +676,50 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                     {acc.tier}
                                   </Text>
                                 </View>
+
+                                <View style={styles.rowTopRight}>
+                                  <Pressable
+                                    hitSlop={6}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      toggleDisplayCurrency();
+                                    }}
+                                  >
+                                    <Text style={styles.rowPriceText}>
+                                      {formatMoney(
+                                        acc.price,
+                                        acc.currency,
+                                        currencySettings
+                                      )}
+                                    </Text>
+                                  </Pressable>
+                                  <View
+                                    style={[
+                                      styles.statusChip,
+                                      { backgroundColor: st.bgColor },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.statusChipText,
+                                        { color: st.textColor },
+                                      ]}
+                                    >
+                                      {st.shortLabel}
+                                    </Text>
+                                  </View>
+                                </View>
+                              </View>
+
+                              <View style={styles.rowBottomLine}>
                                 <Text
                                   numberOfLines={1}
                                   style={styles.rowSubText}
                                 >
-                                  续费 {acc.renewalDate} · {chMeta.label} (
-                                  {platMeta.shortLabel})
-                                  {matchedSvc?.type === 'antigravity_family'
-                                    ? ` · ${matchedSvc.customers.length}/${matchedSvc.carSize ?? 5}人车`
-                                    : matchedSvc?.type === 'flow'
-                                    ? ` · ${matchedSvc.flowMode === 'login' ? '登号' : '拉家庭组'}`
-                                    : ''}
+                                  {accSubParts.join(' · ')}
                                 </Text>
-                              </View>
 
-                              <View style={styles.rowRight}>
-                                <Pressable
-                                  hitSlop={6}
-                                  onPress={(e) => {
-                                    e.stopPropagation();
-                                    toggleDisplayCurrency();
-                                  }}
-                                >
-                                  <Text style={styles.rowPriceText}>
-                                    {formatMoney(
-                                      acc.price,
-                                      acc.currency,
-                                      currencySettings
-                                    )}
-                                  </Text>
-                                </Pressable>
-                                <View
-                                  style={[
-                                    styles.statusChip,
-                                    { backgroundColor: st.bgColor },
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.statusChipText,
-                                      { color: st.textColor },
-                                    ]}
-                                  >
-                                    {st.shortLabel}
-                                  </Text>
-                                </View>
-                                {matchedSvc && (
+                                {matchedSvc ? (
                                   <Pressable
                                     hitSlop={6}
                                     onPress={(e) => {
@@ -706,11 +731,19 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                   >
                                     <Ionicons
                                       name="person-add-outline"
-                                      size={12}
+                                      size={11.5}
                                       color={bucket.accentColor}
                                     />
+                                    <Text
+                                      style={[
+                                        styles.miniAddBtnText,
+                                        { color: bucket.accentColor },
+                                      ]}
+                                    >
+                                      加客
+                                    </Text>
                                   </Pressable>
-                                )}
+                                ) : null}
                               </View>
                             </Pressable>
                           );
@@ -749,8 +782,8 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
 
                             const subParts: string[] = [];
                             if (bound) {
+                              subParts.push(`随号 ${effectiveExpiry}`);
                               if (usedInfo) subParts.push(usedInfo.label);
-                              subParts.push(`随号剩余: ${cSt.label}`);
                             } else {
                               subParts.push(`到期 ${customer.renewalDate}`);
                             }
@@ -768,7 +801,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                 }}
                                 style={styles.timelineRow}
                               >
-                                <View style={styles.rowLeft}>
+                                <View style={styles.rowTopLine}>
                                   <View style={styles.rowTitleLine}>
                                     <Ionicons
                                       name="person-outline"
@@ -799,78 +832,86 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                       </View>
                                     )}
                                   </View>
+
+                                  <View style={styles.rowTopRight}>
+                                    <Pressable
+                                      hitSlop={6}
+                                      onPress={(e) => {
+                                        e.stopPropagation();
+                                        toggleDisplayCurrency();
+                                      }}
+                                    >
+                                      <Text style={styles.rowPriceText}>
+                                        {formatMoney(
+                                          customer.price,
+                                          customer.currency,
+                                          currencySettings
+                                        )}
+                                      </Text>
+                                    </Pressable>
+                                    <View
+                                      style={[
+                                        styles.statusChip,
+                                        { backgroundColor: cSt.bgColor },
+                                      ]}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.statusChipText,
+                                          { color: cSt.textColor },
+                                        ]}
+                                      >
+                                        {cSt.shortLabel}
+                                      </Text>
+                                    </View>
+                                  </View>
+                                </View>
+
+                                <View style={styles.rowBottomLine}>
                                   <Text
                                     numberOfLines={1}
                                     style={styles.rowSubText}
                                   >
                                     {subParts.join(' · ')}
                                   </Text>
-                                </View>
 
-                                <View style={styles.rowRight}>
-                                  <Pressable
-                                    hitSlop={6}
-                                    onPress={(e) => {
-                                      e.stopPropagation();
-                                      toggleDisplayCurrency();
-                                    }}
-                                  >
-                                    <Text style={styles.rowPriceText}>
-                                      {formatMoney(
-                                        customer.price,
-                                        customer.currency,
-                                        currencySettings
-                                      )}
-                                    </Text>
-                                  </Pressable>
-                                  <View
-                                    style={[
-                                      styles.statusChip,
-                                      { backgroundColor: cSt.bgColor },
-                                    ]}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.statusChipText,
-                                        { color: cSt.textColor },
-                                      ]}
+                                  <View style={styles.rowActionBtns}>
+                                    <Pressable
+                                      hitSlop={5}
+                                      onPress={(e) => {
+                                        e.stopPropagation();
+                                        triggerImpactHaptic();
+                                        quickRenewCustomer(
+                                          account.id,
+                                          service.id,
+                                          customer.id,
+                                          1
+                                        );
+                                      }}
+                                      style={styles.plusOneBtn}
                                     >
-                                      {cSt.shortLabel}
-                                    </Text>
+                                      <Text style={styles.plusOneText}>
+                                        +1月
+                                      </Text>
+                                    </Pressable>
+                                    <Pressable
+                                      hitSlop={5}
+                                      onPress={(e) => {
+                                        e.stopPropagation();
+                                        triggerSelectionHaptic();
+                                        onOffboardCustomer(
+                                          account,
+                                          service,
+                                          customer
+                                        );
+                                      }}
+                                      style={styles.offboardMiniBtn}
+                                    >
+                                      <Text style={styles.offboardMiniText}>
+                                        下车
+                                      </Text>
+                                    </Pressable>
                                   </View>
-                                  <Pressable
-                                    hitSlop={5}
-                                    onPress={(e) => {
-                                      e.stopPropagation();
-                                      triggerImpactHaptic();
-                                      quickRenewCustomer(
-                                        account.id,
-                                        service.id,
-                                        customer.id,
-                                        1
-                                      );
-                                    }}
-                                    style={styles.plusOneBtn}
-                                  >
-                                    <Text style={styles.plusOneText}>+1月</Text>
-                                  </Pressable>
-                                  <Pressable
-                                    hitSlop={5}
-                                    onPress={(e) => {
-                                      e.stopPropagation();
-                                      triggerSelectionHaptic();
-                                      onOffboardCustomer(
-                                        account,
-                                        service,
-                                        customer
-                                      );
-                                    }}
-                                    style={styles.offboardMiniBtn}
-                                  >
-                                    <Text style={styles.offboardMiniText}>
-                                      下车
-                                    </Text>
-                                  </Pressable>
                                 </View>
                               </Pressable>
                             );
@@ -937,23 +978,18 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  groupBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4.5,
-    paddingHorizontal: 8,
-    paddingVertical: 3.5,
+  groupLogoBadge: {
+    width: 24,
+    height: 24,
     borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   groupBadgeLogo: {
-    width: 14,
-    height: 14,
+    width: 15,
+    height: 15,
     borderRadius: 3.5,
-  },
-  groupBadgeText: {
-    fontSize: 11.5,
-    fontWeight: '800',
   },
   groupTitle: {
     fontSize: 15,
@@ -1064,22 +1100,22 @@ const styles = StyleSheet.create({
   openedMiniBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 2.5,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    paddingHorizontal: 6.5,
-    paddingVertical: 3,
+    paddingHorizontal: 5.5,
+    paddingVertical: 3.5,
     borderRadius: 7,
   },
   openedMiniLogo: {
-    width: 13.5,
-    height: 13.5,
+    width: 14.5,
+    height: 14.5,
     borderRadius: 3,
   },
   openedMiniText: {
-    fontSize: 10.5,
-    fontWeight: '700',
+    fontSize: 10,
+    fontWeight: '800',
     color: THEME.textPrimary,
   },
   sectionBox: {
@@ -1104,31 +1140,32 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   timelineRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
     borderRadius: 11,
     paddingHorizontal: 10,
-    paddingVertical: 9,
+    paddingVertical: 8.5,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    gap: 6,
+    gap: 5,
   },
-  rowLeft: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2.5,
+  rowTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   rowTitleLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
+    flex: 1,
+    minWidth: 0,
   },
   rowChannelLogo: {
-    width: 15,
-    height: 15,
+    width: 14.5,
+    height: 14.5,
     borderRadius: 3.5,
+    flexShrink: 0,
   },
   rowMainText: {
     fontSize: 13,
@@ -1137,31 +1174,46 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   rowTierPill: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '700',
     color: '#334155',
     backgroundColor: '#F1F5F9',
-    paddingHorizontal: 6,
+    paddingHorizontal: 5.5,
     paddingVertical: 1.5,
     borderRadius: 5,
+    flexShrink: 0,
   },
   miniSvcTag: {
-    paddingHorizontal: 6,
+    paddingHorizontal: 5.5,
     paddingVertical: 1.5,
     borderRadius: 5,
+    flexShrink: 0,
   },
   miniSvcTagText: {
     fontSize: 10,
     fontWeight: '700',
   },
+  rowTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  rowBottomLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   rowSubText: {
     fontSize: 11,
     color: THEME.textMuted,
+    flex: 1,
   },
-  rowRight: {
+  rowActionBtns: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4.5,
+    gap: 5,
     flexShrink: 0,
   },
   rowPriceText: {
@@ -1179,12 +1231,20 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   miniAddBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6.5,
+    paddingVertical: 3,
     borderRadius: 6,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
+    flexShrink: 0,
+  },
+  miniAddBtnText: {
+    fontSize: 10.5,
+    fontWeight: '700',
   },
   plusOneBtn: {
     backgroundColor: '#EEF2FF',

@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   PERSPECTIVE_TABS,
@@ -7,12 +7,20 @@ import {
   THEME,
 } from '../constants/catalog';
 import { useWorkbench } from '../state/useWorkbenchStore';
-import { ProductFilter, ViewPerspective } from '../types/models';
+import {
+  ProductFilter,
+  UrgentAccountPerspective,
+  UrgentCustomerViewMode,
+  ViewPerspective,
+} from '../types/models';
+import { getRenewalStatus } from '../utils/formatters';
 import {
   SegmentedOption,
   SlidingSegmentedBar,
   triggerSelectionHaptic,
 } from './AnimatedPrimitives';
+import { buildPlatformRenewalBuckets } from './UrgentPlatformRenewalList';
+import { collectUrgentCustomerItems } from './UrgentTimelineList';
 
 interface PerspectiveFilterBarProps {
   allExpanded: boolean;
@@ -30,30 +38,99 @@ export const PerspectiveFilterBar: React.FC<PerspectiveFilterBarProps> = ({
     perspective,
     setPerspective,
     urgencyFilter,
-    setUrgencyFilter,
+    urgentAccountPerspective,
+    setUrgentAccountPerspective,
+    urgentCustomerView,
+    setUrgentCustomerView,
   } = useWorkbench();
 
-  const geminiCount = accounts.filter((a) => a.product === 'gemini').length;
-  const gptCount = accounts.filter((a) => a.product === 'chatgpt').length;
+  const geminiAccCount = accounts.filter((a) => a.product === 'gemini').length;
+  const gptAccCount = accounts.filter((a) => a.product === 'chatgpt').length;
+
+  const urgentAccountStats = useMemo(() => {
+    const urgentAccCount = accounts.filter(
+      (a) => getRenewalStatus(a.renewalDate).isUrgent
+    ).length;
+    const platBuckets = buildPlatformRenewalBuckets(accounts);
+    const urgentPlatCount = platBuckets.filter(
+      (b) => b.urgentAccounts.length > 0
+    ).length;
+    return {
+      urgentAccCount,
+      totalAccCount: accounts.length,
+      urgentPlatCount,
+      totalPlatCount: platBuckets.length,
+    };
+  }, [accounts]);
+
+  const urgentCustomerCounts = useMemo(
+    () => ({
+      all: collectUrgentCustomerItems(accounts, 'all').length,
+      gemini: collectUrgentCustomerItems(accounts, 'gemini').length,
+      chatgpt: collectUrgentCustomerItems(accounts, 'chatgpt').length,
+    }),
+    [accounts]
+  );
+
+  const isUrgentCustomerMode = urgencyFilter === 'urgent_customer';
 
   const productOptions: SegmentedOption<ProductFilter>[] = [
     {
       value: 'all',
       label: '全部产品',
-      badge: accounts.length,
+      badge: isUrgentCustomerMode ? urgentCustomerCounts.all : accounts.length,
       iconName: 'apps-outline',
     },
     {
       value: 'gemini',
       label: 'Gemini',
-      badge: geminiCount,
+      badge: isUrgentCustomerMode ? urgentCustomerCounts.gemini : geminiAccCount,
       logo: PRODUCT_CATALOG.gemini.logo,
     },
     {
       value: 'chatgpt',
       label: 'ChatGPT',
-      badge: gptCount,
+      badge: isUrgentCustomerMode ? urgentCustomerCounts.chatgpt : gptAccCount,
       logo: PRODUCT_CATALOG.chatgpt.logo,
+    },
+  ];
+
+  const urgentAccountOptions: SegmentedOption<UrgentAccountPerspective>[] = [
+    {
+      value: 'by_account',
+      label: 'AI账号',
+      badge:
+        urgentAccountStats.urgentAccCount > 0
+          ? `${urgentAccountStats.urgentAccCount}/${urgentAccountStats.totalAccCount}`
+          : urgentAccountStats.totalAccCount,
+      iconName: 'id-card-outline',
+    },
+    {
+      value: 'by_platform',
+      label: '按平台号',
+      badge:
+        urgentAccountStats.urgentPlatCount > 0
+          ? `${urgentAccountStats.urgentPlatCount}/${urgentAccountStats.totalPlatCount}`
+          : urgentAccountStats.totalPlatCount,
+      iconName: 'wallet-outline',
+    },
+  ];
+
+  const urgentCustomerOptions: SegmentedOption<UrgentCustomerViewMode>[] = [
+    {
+      value: 'by_expiry',
+      label: '按到期时间',
+      iconName: 'time-outline',
+    },
+    {
+      value: 'by_account',
+      label: '按AI账号',
+      iconName: 'id-card-outline',
+    },
+    {
+      value: 'by_service',
+      label: '按服务',
+      iconName: 'grid-outline',
     },
   ];
 
@@ -65,67 +142,116 @@ export const PerspectiveFilterBar: React.FC<PerspectiveFilterBarProps> = ({
     }));
 
   const activeAccent =
-    productFilter === 'gemini'
+    urgencyFilter === 'urgent_account'
+      ? '#D97706'
+      : productFilter === 'gemini'
       ? PRODUCT_CATALOG.gemini.accent
       : productFilter === 'chatgpt'
       ? PRODUCT_CATALOG.chatgpt.accent
+      : urgencyFilter === 'urgent_customer'
+      ? '#E11D48'
       : undefined;
+
+  const showExpandAll =
+    urgencyFilter === 'all' ||
+    urgencyFilter === 'urgent_account' ||
+    (urgencyFilter === 'urgent_customer' && urgentCustomerView !== 'by_expiry');
+
+  const tipMessage =
+    urgencyFilter === 'urgent_account'
+      ? urgentAccountPerspective === 'by_account'
+        ? '按续费时间排序全部 AI 账号 · 点卡片展开服务与客户'
+        : '按最近续费平台号排序 · 点卡片展开关联 AI 账号'
+      : urgencyFilter === 'urgent_customer'
+      ? urgentCustomerView === 'by_expiry'
+        ? '仅展示 7 天内待续费客户服务 · 每项独立按到期先后排序'
+        : urgentCustomerView === 'by_account'
+        ? '仅展示 7 天内待续费客户 · 按AI账号聚类，同日优先同服务'
+        : '仅展示 7 天内待续费客户 · 按服务聚类，同日优先同AI账号'
+      : '点卡片展开详情并与顶部面板联动聚焦';
 
   return (
     <View style={styles.wrapper}>
-      {/* 第一行：按 AI 产品筛选（带官方高清 Logo） */}
-      <SlidingSegmentedBar
-        options={productOptions}
-        value={productFilter}
-        onChange={setProductFilter}
-        accentColor={activeAccent}
-      />
-
-      {/* 第二行：日常按 3 大维度分类查看；点击待续费过滤时自动切换为全局先后时间轴 */}
-      {urgencyFilter === 'all' && (
+      {urgencyFilter === 'urgent_account' ? (
+        /* 账号待续费模式：直接替换为「AI账号 / 按平台号」两档切换 */
         <SlidingSegmentedBar
-          options={perspectiveOptions}
-          value={perspective}
-          onChange={setPerspective}
+          key="urgent-account-tabs"
+          options={urgentAccountOptions}
+          value={urgentAccountPerspective}
+          onChange={setUrgentAccountPerspective}
           accentColor={activeAccent}
-          compact
         />
+      ) : (
+        <>
+          {/* 第一行：按 AI 产品筛选（客户待续费下角标自动显示 7 天内待续客户服务数） */}
+          <SlidingSegmentedBar
+            key="product-filter-tabs"
+            options={productOptions}
+            value={productFilter}
+            onChange={setProductFilter}
+            accentColor={activeAccent}
+          />
+
+          {/* 第二行：客户待续费下展示 3 大排序/聚类维度；日常模式下展示 3 大分类维度 */}
+          {urgencyFilter === 'urgent_customer' ? (
+            <SlidingSegmentedBar
+              key="urgent-customer-view-tabs"
+              options={urgentCustomerOptions}
+              value={urgentCustomerView}
+              onChange={setUrgentCustomerView}
+              accentColor={activeAccent}
+              compact
+            />
+          ) : (
+            <SlidingSegmentedBar
+              key="normal-perspective-tabs"
+              options={perspectiveOptions}
+              value={perspective}
+              onChange={setPerspective}
+              accentColor={activeAccent}
+              compact
+            />
+          )}
+        </>
       )}
 
-      {/* 第三行：临期先后顺序提示 + 一键展开/收起全部 */}
+      {/* 底部工具条：清晰说明提示（无误触退出陷阱） + 一键展开/收起全部 */}
       <View style={styles.toolbarRow}>
         <View style={styles.leftPills}>
-          {urgencyFilter !== 'all' ? (
-            <Pressable
-              onPress={() => {
-                triggerSelectionHaptic();
-                setUrgencyFilter('all');
-              }}
-              style={styles.activeUrgencyChip}
+          <View style={styles.tipRow}>
+            <Ionicons
+              name={
+                urgencyFilter === 'all' ? 'sparkles-outline' : 'funnel-outline'
+              }
+              size={12}
+              color={
+                urgencyFilter === 'urgent_account'
+                  ? '#B45309'
+                  : urgencyFilter === 'urgent_customer'
+                  ? '#BE123C'
+                  : THEME.textMuted
+              }
+            />
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.tipText,
+                urgencyFilter === 'urgent_account' && {
+                  color: '#B45309',
+                  fontWeight: '600',
+                },
+                urgencyFilter === 'urgent_customer' && {
+                  color: '#BE123C',
+                  fontWeight: '600',
+                },
+              ]}
             >
-              <Ionicons name="time-outline" size={13.5} color="#B45309" />
-              <Text style={styles.activeUrgencyText}>
-                {urgencyFilter === 'urgent_account'
-                  ? '7天内待续费账号 · 按到期先后排列'
-                  : '7天内待续费客户 · 按到期先后排列'}
-              </Text>
-              <Ionicons name="close-circle" size={14} color="#B45309" />
-            </Pressable>
-          ) : (
-            <View style={styles.tipRow}>
-              <Ionicons
-                name="sparkles-outline"
-                size={12}
-                color={THEME.textMuted}
-              />
-              <Text numberOfLines={1} style={styles.tipText}>
-                点卡片展开详情并与顶部面板联动聚焦
-              </Text>
-            </View>
-          )}
+              {tipMessage}
+            </Text>
+          </View>
         </View>
 
-        {urgencyFilter === 'all' && (
+        {showExpandAll && (
           <Pressable
             onPress={() => {
               triggerSelectionHaptic();
@@ -177,22 +303,6 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: THEME.textMuted,
     flexShrink: 1,
-  },
-  activeUrgencyChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FEF3C7',
-    borderColor: '#FDE68A',
-    borderWidth: 1,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  activeUrgencyText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#B45309',
   },
   expandBtn: {
     flexDirection: 'row',

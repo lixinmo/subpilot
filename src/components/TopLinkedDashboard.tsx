@@ -40,6 +40,8 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
     perspective,
     urgencyFilter,
     setUrgencyFilter,
+    urgentAccountPerspective,
+    urgentCustomerView,
     focusedGroup,
     setFocusedGroup,
     currencySettings,
@@ -50,10 +52,13 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
     setActiveTab,
   } = useWorkbench();
 
+  const effectiveProductFilter =
+    urgencyFilter === 'urgent_account' ? 'all' : productFilter;
+
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const focusPillAnim = useRef(new Animated.Value(focusedGroup ? 1 : 0)).current;
 
-  const linkageSignature = `${productFilter}-${perspective}-${urgencyFilter}-${focusedGroup?.id ?? 'none'}-${currencySettings.displayInCNY}-${dashboardFinanceScope}`;
+  const linkageSignature = `${effectiveProductFilter}-${perspective}-${urgencyFilter}-${urgentAccountPerspective}-${urgentCustomerView}-${focusedGroup?.id ?? 'none'}-${currencySettings.displayInCNY}-${dashboardFinanceScope}`;
 
   useEffect(() => {
     pulseAnim.setValue(0.972);
@@ -78,10 +83,12 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
 
   const activeAccent = useMemo(() => {
     if (focusedGroup?.accentColor) return focusedGroup.accentColor;
-    if (productFilter === 'gemini') return PRODUCT_CATALOG.gemini.accent;
-    if (productFilter === 'chatgpt') return PRODUCT_CATALOG.chatgpt.accent;
+    if (urgencyFilter === 'urgent_account') return '#F59E0B';
+    if (urgencyFilter === 'urgent_customer') return '#FB7185';
+    if (effectiveProductFilter === 'gemini') return PRODUCT_CATALOG.gemini.accent;
+    if (effectiveProductFilter === 'chatgpt') return PRODUCT_CATALOG.chatgpt.accent;
     return '#6366F1';
-  }, [focusedGroup, productFilter]);
+  }, [focusedGroup, urgencyFilter, effectiveProductFilter]);
 
   const summary = useMemo(() => {
     const allCustomerRefs: {
@@ -140,10 +147,10 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
     );
 
     const matchedLedger =
-      productFilter === 'all'
+      effectiveProductFilter === 'all'
         ? ledgerEntries
         : ledgerEntries.filter(
-            (e) => !e.product || e.product === productFilter
+            (e) => !e.product || e.product === effectiveProductFilter
           );
 
     const ledgerCostText = formatMultiCurrencyTotals(
@@ -172,10 +179,19 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
       ledgerCostText,
       ledgerRevenueText,
     };
-  }, [filteredAccounts, currencySettings, ledgerEntries, productFilter]);
+  }, [
+    filteredAccounts,
+    currencySettings,
+    ledgerEntries,
+    effectiveProductFilter,
+  ]);
+
+  const effectivePerspectiveId =
+    urgencyFilter === 'urgent_account' ? urgentAccountPerspective : perspective;
 
   const perspectiveMeta =
-    PERSPECTIVE_TABS.find((t) => t.id === perspective) ?? PERSPECTIVE_TABS[0];
+    PERSPECTIVE_TABS.find((t) => t.id === effectivePerspectiveId) ??
+    PERSPECTIVE_TABS[0];
 
   const displayAccountCount = focusedGroup
     ? focusedGroup.accountCount
@@ -192,6 +208,13 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
 
   const isCurrentScope = dashboardFinanceScope === 'current';
 
+  const urgentCustomerModeLabel =
+    urgentCustomerView === 'by_expiry'
+      ? '按到期时间'
+      : urgentCustomerView === 'by_account'
+      ? '按AI账号'
+      : '按服务';
+
   return (
     <Animated.View
       style={[
@@ -206,20 +229,31 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
 
       <View style={styles.topRow}>
         <View style={styles.scopeBadge}>
-          {productFilter === 'all' ? (
+          {urgencyFilter === 'urgent_account' ? (
+            <Ionicons name="time" size={13} color={activeAccent} />
+          ) : effectiveProductFilter === 'all' ? (
             <Ionicons name="apps" size={13} color={activeAccent} />
           ) : (
             <Image
-              source={PRODUCT_CATALOG[productFilter].logo}
+              source={PRODUCT_CATALOG[effectiveProductFilter].logo}
               style={styles.scopeLogo}
               resizeMode="contain"
             />
           )}
           <Text style={styles.scopeText}>
-            {productFilter === 'all'
-              ? '全部产品'
-              : PRODUCT_CATALOG[productFilter].name}{' '}
-            · {perspectiveMeta.label}视角
+            {urgencyFilter === 'urgent_account'
+              ? `账号待续费 · ${perspectiveMeta.label}视角`
+              : urgencyFilter === 'urgent_customer'
+              ? `${
+                  effectiveProductFilter === 'all'
+                    ? '全部产品'
+                    : PRODUCT_CATALOG[effectiveProductFilter].name
+                } · 客户待续费`
+              : `${
+                  effectiveProductFilter === 'all'
+                    ? '全部产品'
+                    : PRODUCT_CATALOG[effectiveProductFilter].name
+                } · ${perspectiveMeta.label}视角`}
           </Text>
         </View>
 
@@ -250,7 +284,13 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
           </Animated.View>
         ) : (
           <Text numberOfLines={1} style={styles.subtleHint}>
-            {perspectiveMeta.subtitle}
+            {urgencyFilter === 'urgent_account'
+              ? urgentAccountPerspective === 'by_account'
+                ? '按续费时间排序全部AI账号'
+                : '聚焦各平台号7天内待扣总额'
+              : urgencyFilter === 'urgent_customer'
+              ? `7天内临期过滤 · ${urgentCustomerModeLabel}`
+              : perspectiveMeta.subtitle}
           </Text>
         )}
       </View>
@@ -271,15 +311,18 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
         >
           <View style={styles.metricTitleRow}>
             <Text style={styles.metricLabel}>账号待续费</Text>
-            <Ionicons
-              name={
-                urgencyFilter === 'urgent_account'
-                  ? 'funnel'
-                  : 'calendar-outline'
-              }
-              size={14}
-              color={displayUrgentAccount > 0 ? '#FBBF24' : '#94A3B8'}
-            />
+            {urgencyFilter === 'urgent_account' ? (
+              <View style={styles.activeTileExitPillAmber}>
+                <Text style={styles.activeTileExitTextAmber}>已选 · 点退出</Text>
+                <Ionicons name="close-circle" size={11.5} color="#FCD34D" />
+              </View>
+            ) : (
+              <Ionicons
+                name="calendar-outline"
+                size={14}
+                color={displayUrgentAccount > 0 ? '#FBBF24' : '#94A3B8'}
+              />
+            )}
           </View>
           <View style={styles.metricValueRow}>
             <Text
@@ -311,13 +354,18 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
         >
           <View style={styles.metricTitleRow}>
             <Text style={styles.metricLabel}>客户待续费</Text>
-            <Ionicons
-              name={
-                urgencyFilter === 'urgent_customer' ? 'funnel' : 'people-outline'
-              }
-              size={14}
-              color={displayUrgentCustomer > 0 ? '#FDA4AF' : '#94A3B8'}
-            />
+            {urgencyFilter === 'urgent_customer' ? (
+              <View style={styles.activeTileExitPillRose}>
+                <Text style={styles.activeTileExitTextRose}>已选 · 点退出</Text>
+                <Ionicons name="close-circle" size={11.5} color="#FDA4AF" />
+              </View>
+            ) : (
+              <Ionicons
+                name="people-outline"
+                size={14}
+                color={displayUrgentCustomer > 0 ? '#FDA4AF' : '#94A3B8'}
+              />
+            )}
           </View>
           <View style={styles.metricValueRow}>
             <Text
@@ -364,7 +412,7 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
                 !isCurrentScope && { color: '#A7F3D0' },
               ]}
             >
-              {isCurrentScope ? '当期在车 (点切总账)' : '账本累计 (点切当期)'}
+              {isCurrentScope ? '当期在车 · 切总账' : '账本累计 · 切当期'}
             </Text>
           </Pressable>
 
@@ -409,7 +457,12 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
                 {isCurrentScope ? '当期成本 (点切¥)' : '累计总支出 (点切¥)'}
               </Text>
             </View>
-            <Text numberOfLines={1} style={styles.financeCostValue}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.74}
+              style={styles.financeCostValue}
+            >
               {isCurrentScope ? summary.currentCostText : summary.ledgerCostText}
             </Text>
           </Pressable>
@@ -423,7 +476,12 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
                 {isCurrentScope ? '当期在车收款' : '累计总收入'}
               </Text>
             </View>
-            <Text numberOfLines={1} style={styles.financeRevValue}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.74}
+              style={styles.financeRevValue}
+            >
               {isCurrentScope
                 ? summary.currentRevenueText
                 : summary.ledgerRevenueText}
@@ -537,6 +595,34 @@ const styles = StyleSheet.create({
     color: '#CBD5E1',
     fontSize: 12,
     fontWeight: '600',
+  },
+  activeTileExitPillAmber: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2.5,
+    backgroundColor: 'rgba(245, 158, 11, 0.24)',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+  },
+  activeTileExitTextAmber: {
+    color: '#FDE68A',
+    fontSize: 9.5,
+    fontWeight: '700',
+  },
+  activeTileExitPillRose: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2.5,
+    backgroundColor: 'rgba(244, 63, 94, 0.24)',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+  },
+  activeTileExitTextRose: {
+    color: '#FECDD3',
+    fontSize: 9.5,
+    fontWeight: '700',
   },
   metricValueRow: {
     flexDirection: 'row',
