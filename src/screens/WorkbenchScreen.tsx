@@ -133,43 +133,29 @@ export const WorkbenchScreen: React.FC = () => {
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [rateModalOpen, setRateModalOpen] = useState(false);
 
-  const allSortedAccounts = useMemo(
-    () =>
-      [...accounts].sort((a, b) => {
-        const diff =
-          parseDateString(a.renewalDate).getTime() -
-          parseDateString(b.renewalDate).getTime();
-        if (diff !== 0) return diff;
-        return (a.alias || a.accountEmail).localeCompare(
-          b.alias || b.accountEmail
-        );
-      }),
-    [accounts]
-  );
-
   const visibleAccounts = useMemo(() => {
-    if (urgencyFilter === 'urgent_account') {
-      return allSortedAccounts;
-    }
-
     const base =
       productFilter === 'all'
         ? accounts
         : accounts.filter((a) => a.product === productFilter);
 
-    return [...base].sort(
-      (a, b) =>
+    return [...base].sort((a, b) => {
+      const diff =
         parseDateString(a.renewalDate).getTime() -
-        parseDateString(b.renewalDate).getTime()
-    );
-  }, [accounts, allSortedAccounts, productFilter, urgencyFilter]);
+        parseDateString(b.renewalDate).getTime();
+      if (diff !== 0) return diff;
+      return (a.alias || a.accountEmail).localeCompare(
+        b.alias || b.accountEmail
+      );
+    });
+  }, [accounts, productFilter]);
 
   const currentCardIds = useMemo(() => {
     if (urgencyFilter === 'urgent_account') {
       if (urgentAccountPerspective === 'by_account') {
-        return allSortedAccounts.map((a) => a.id);
+        return visibleAccounts.map((a) => a.id);
       }
-      return buildPlatformRenewalBuckets(allSortedAccounts).map((b) => b.id);
+      return buildPlatformRenewalBuckets(visibleAccounts).map((b) => b.id);
     }
 
     if (urgencyFilter === 'urgent_customer') {
@@ -211,7 +197,6 @@ export const WorkbenchScreen: React.FC = () => {
     urgentAccountPerspective,
     urgentCustomerView,
     accounts,
-    allSortedAccounts,
     perspective,
     visibleAccounts,
     platformSummaries,
@@ -407,7 +392,7 @@ export const WorkbenchScreen: React.FC = () => {
             ) : urgencyFilter === 'urgent_account' ? (
               urgentAccountPerspective === 'by_account' ? (
                 <AccountPerspectiveList
-                  accounts={allSortedAccounts}
+                  accounts={visibleAccounts}
                   expandedIds={expandedIds}
                   onToggleCard={handleToggleSingleCard}
                   onEditAccount={(acc) => {
@@ -427,7 +412,7 @@ export const WorkbenchScreen: React.FC = () => {
                 />
               ) : (
                 <UrgentPlatformRenewalList
-                  accounts={allSortedAccounts}
+                  accounts={visibleAccounts}
                   expandedIds={expandedIds}
                   onToggleGroup={handleToggleSingleCard}
                   onEditAccount={(acc) => {

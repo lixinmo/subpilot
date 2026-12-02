@@ -44,24 +44,53 @@ export const PerspectiveFilterBar: React.FC<PerspectiveFilterBarProps> = ({
     setUrgentCustomerView,
   } = useWorkbench();
 
-  const geminiAccCount = accounts.filter((a) => a.product === 'gemini').length;
-  const gptAccCount = accounts.filter((a) => a.product === 'chatgpt').length;
+  const geminiAccounts = useMemo(
+    () => accounts.filter((a) => a.product === 'gemini'),
+    [accounts]
+  );
+  const gptAccounts = useMemo(
+    () => accounts.filter((a) => a.product === 'chatgpt'),
+    [accounts]
+  );
+
+  const scopedAccountsForUrgentAcc = useMemo(
+    () =>
+      productFilter === 'all'
+        ? accounts
+        : productFilter === 'gemini'
+        ? geminiAccounts
+        : gptAccounts,
+    [accounts, geminiAccounts, gptAccounts, productFilter]
+  );
+
+  const urgentAccountProductBadges = useMemo(() => {
+    const fmt = (list: typeof accounts) => {
+      const urg = list.filter((a) => getRenewalStatus(a.renewalDate).isUrgent)
+        .length;
+      return urg > 0 ? `${urg}/${list.length}` : list.length;
+    };
+    return {
+      all: fmt(accounts),
+      gemini: fmt(geminiAccounts),
+      chatgpt: fmt(gptAccounts),
+    };
+  }, [accounts, geminiAccounts, gptAccounts]);
 
   const urgentAccountStats = useMemo(() => {
-    const urgentAccCount = accounts.filter(
+    const urgentAccCount = scopedAccountsForUrgentAcc.filter(
       (a) => getRenewalStatus(a.renewalDate).isUrgent
     ).length;
-    const platBuckets = buildPlatformRenewalBuckets(accounts);
+    const platBuckets = buildPlatformRenewalBuckets(scopedAccountsForUrgentAcc);
     const urgentPlatCount = platBuckets.filter(
       (b) => b.urgentAccounts.length > 0
     ).length;
     return {
       urgentAccCount,
-      totalAccCount: accounts.length,
+      totalAccCount: scopedAccountsForUrgentAcc.length,
       urgentPlatCount,
       totalPlatCount: platBuckets.length,
     };
-  }, [accounts]);
+  }, [scopedAccountsForUrgentAcc]);
 
   const urgentCustomerCounts = useMemo(
     () => ({
@@ -72,25 +101,38 @@ export const PerspectiveFilterBar: React.FC<PerspectiveFilterBarProps> = ({
     [accounts]
   );
 
+  const isUrgentAccountMode = urgencyFilter === 'urgent_account';
   const isUrgentCustomerMode = urgencyFilter === 'urgent_customer';
 
   const productOptions: SegmentedOption<ProductFilter>[] = [
     {
       value: 'all',
       label: '全部产品',
-      badge: isUrgentCustomerMode ? urgentCustomerCounts.all : accounts.length,
+      badge: isUrgentCustomerMode
+        ? urgentCustomerCounts.all
+        : isUrgentAccountMode
+        ? urgentAccountProductBadges.all
+        : accounts.length,
       iconName: 'apps-outline',
     },
     {
       value: 'gemini',
       label: 'Gemini',
-      badge: isUrgentCustomerMode ? urgentCustomerCounts.gemini : geminiAccCount,
+      badge: isUrgentCustomerMode
+        ? urgentCustomerCounts.gemini
+        : isUrgentAccountMode
+        ? urgentAccountProductBadges.gemini
+        : geminiAccounts.length,
       logo: PRODUCT_CATALOG.gemini.logo,
     },
     {
       value: 'chatgpt',
       label: 'ChatGPT',
-      badge: isUrgentCustomerMode ? urgentCustomerCounts.chatgpt : gptAccCount,
+      badge: isUrgentCustomerMode
+        ? urgentCustomerCounts.chatgpt
+        : isUrgentAccountMode
+        ? urgentAccountProductBadges.chatgpt
+        : gptAccounts.length,
       logo: PRODUCT_CATALOG.chatgpt.logo,
     },
   ];
@@ -141,16 +183,23 @@ export const PerspectiveFilterBar: React.FC<PerspectiveFilterBarProps> = ({
       iconName: t.iconName,
     }));
 
-  const activeAccent =
-    urgencyFilter === 'urgent_account'
-      ? '#D97706'
-      : productFilter === 'gemini'
+  const productBarAccent =
+    productFilter === 'gemini'
       ? PRODUCT_CATALOG.gemini.accent
       : productFilter === 'chatgpt'
       ? PRODUCT_CATALOG.chatgpt.accent
+      : urgencyFilter === 'urgent_account'
+      ? '#D97706'
       : urgencyFilter === 'urgent_customer'
       ? '#E11D48'
       : undefined;
+
+  const secondRowAccent =
+    urgencyFilter === 'urgent_account'
+      ? '#D97706'
+      : urgencyFilter === 'urgent_customer'
+      ? '#E11D48'
+      : productBarAccent;
 
   const showExpandAll =
     urgencyFilter === 'all' ||
@@ -160,7 +209,7 @@ export const PerspectiveFilterBar: React.FC<PerspectiveFilterBarProps> = ({
   const tipMessage =
     urgencyFilter === 'urgent_account'
       ? urgentAccountPerspective === 'by_account'
-        ? '按续费时间排序全部 AI 账号 · 点卡片展开服务与客户'
+        ? '按续费时间排序 AI 账号 · 点卡片展开服务与客户'
         : '按最近续费平台号排序 · 点卡片展开关联 AI 账号'
       : urgencyFilter === 'urgent_customer'
       ? urgentCustomerView === 'by_expiry'
@@ -172,47 +221,43 @@ export const PerspectiveFilterBar: React.FC<PerspectiveFilterBarProps> = ({
 
   return (
     <View style={styles.wrapper}>
+      {/* 第一行：统一保留 全部产品 / Gemini / ChatGPT 筛选，角标随当前模式动态联动 */}
+      <SlidingSegmentedBar
+        key="product-filter-tabs"
+        options={productOptions}
+        value={productFilter}
+        onChange={setProductFilter}
+        accentColor={productBarAccent}
+      />
+
+      {/* 第二行：账号待续费（AI账号/按平台号）、客户待续费（3种排序聚类）或日常3大分类 */}
       {urgencyFilter === 'urgent_account' ? (
-        /* 账号待续费模式：直接替换为「AI账号 / 按平台号」两档切换 */
         <SlidingSegmentedBar
           key="urgent-account-tabs"
           options={urgentAccountOptions}
           value={urgentAccountPerspective}
           onChange={setUrgentAccountPerspective}
-          accentColor={activeAccent}
+          accentColor={secondRowAccent}
+          compact
+        />
+      ) : urgencyFilter === 'urgent_customer' ? (
+        <SlidingSegmentedBar
+          key="urgent-customer-view-tabs"
+          options={urgentCustomerOptions}
+          value={urgentCustomerView}
+          onChange={setUrgentCustomerView}
+          accentColor={secondRowAccent}
+          compact
         />
       ) : (
-        <>
-          {/* 第一行：按 AI 产品筛选（客户待续费下角标自动显示 7 天内待续客户服务数） */}
-          <SlidingSegmentedBar
-            key="product-filter-tabs"
-            options={productOptions}
-            value={productFilter}
-            onChange={setProductFilter}
-            accentColor={activeAccent}
-          />
-
-          {/* 第二行：客户待续费下展示 3 大排序/聚类维度；日常模式下展示 3 大分类维度 */}
-          {urgencyFilter === 'urgent_customer' ? (
-            <SlidingSegmentedBar
-              key="urgent-customer-view-tabs"
-              options={urgentCustomerOptions}
-              value={urgentCustomerView}
-              onChange={setUrgentCustomerView}
-              accentColor={activeAccent}
-              compact
-            />
-          ) : (
-            <SlidingSegmentedBar
-              key="normal-perspective-tabs"
-              options={perspectiveOptions}
-              value={perspective}
-              onChange={setPerspective}
-              accentColor={activeAccent}
-              compact
-            />
-          )}
-        </>
+        <SlidingSegmentedBar
+          key="normal-perspective-tabs"
+          options={perspectiveOptions}
+          value={perspective}
+          onChange={setPerspective}
+          accentColor={secondRowAccent}
+          compact
+        />
       )}
 
       {/* 底部工具条：清晰说明提示（无误触退出陷阱） + 一键展开/收起全部 */}

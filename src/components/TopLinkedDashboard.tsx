@@ -52,8 +52,7 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
     setActiveTab,
   } = useWorkbench();
 
-  const effectiveProductFilter =
-    urgencyFilter === 'urgent_account' ? 'all' : productFilter;
+  const effectiveProductFilter = productFilter;
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const focusPillAnim = useRef(new Animated.Value(focusedGroup ? 1 : 0)).current;
@@ -229,10 +228,12 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
 
       <View style={styles.topRow}>
         <View style={styles.scopeBadge}>
-          {urgencyFilter === 'urgent_account' ? (
-            <Ionicons name="time" size={13} color={activeAccent} />
-          ) : effectiveProductFilter === 'all' ? (
-            <Ionicons name="apps" size={13} color={activeAccent} />
+          {effectiveProductFilter === 'all' ? (
+            <Ionicons
+              name={urgencyFilter === 'urgent_account' ? 'time' : 'apps'}
+              size={13}
+              color={activeAccent}
+            />
           ) : (
             <Image
               source={PRODUCT_CATALOG[effectiveProductFilter].logo}
@@ -242,7 +243,11 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
           )}
           <Text style={styles.scopeText}>
             {urgencyFilter === 'urgent_account'
-              ? `账号待续费 · ${perspectiveMeta.label}视角`
+              ? `${
+                  effectiveProductFilter === 'all'
+                    ? '全部产品'
+                    : PRODUCT_CATALOG[effectiveProductFilter].name
+                } · 账号待续费`
               : urgencyFilter === 'urgent_customer'
               ? `${
                   effectiveProductFilter === 'all'
@@ -286,8 +291,8 @@ export const TopLinkedDashboard: React.FC<TopLinkedDashboardProps> = ({
           <Text numberOfLines={1} style={styles.subtleHint}>
             {urgencyFilter === 'urgent_account'
               ? urgentAccountPerspective === 'by_account'
-                ? '按续费时间排序全部AI账号'
-                : '聚焦各平台号7天内待扣总额'
+                ? 'AI账号 · 按续费时间排序'
+                : '按平台号 · 聚焦7天待扣总额'
               : urgencyFilter === 'urgent_customer'
               ? `7天内临期过滤 · ${urgentCustomerModeLabel}`
               : perspectiveMeta.subtitle}

@@ -131,6 +131,7 @@ export const UrgentPlatformRenewalList: React.FC<
   UrgentPlatformRenewalListProps
 > = ({ accounts, expandedIds, onToggleGroup, onEditAccount }) => {
   const {
+    productFilter,
     focusedGroup,
     currencySettings,
     toggleDisplayCurrency,
@@ -146,9 +147,9 @@ export const UrgentPlatformRenewalList: React.FC<
     return (
       <View style={styles.emptyBox}>
         <Ionicons name="wallet-outline" size={34} color={THEME.textMuted} />
-        <Text style={styles.emptyTitle}>暂无关联平台号记录</Text>
+        <Text style={styles.emptyTitle}>当前产品筛选下暂无关联平台号</Text>
         <Text style={styles.emptyDesc}>
-          点击右上角「+ 新账号」添加 AI 账号后，可按充值平台号查看 7 天内待扣费汇总
+          可切换上方「全部产品 / Gemini / ChatGPT」或点击右上角「+ 新账号」添加
         </Text>
       </View>
     );
@@ -217,7 +218,7 @@ export const UrgentPlatformRenewalList: React.FC<
           <CascadeCardEntrance
             key={bucket.id}
             index={index}
-            triggerKey={`urg-plat-${buckets.length}`}
+            triggerKey={`urg-plat-${productFilter}-${buckets.length}`}
           >
             <View
               style={[
