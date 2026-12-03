@@ -15,6 +15,7 @@ import {
   CustomerSubscription,
   LedgerCategory,
   LedgerEntry,
+  PaymentPlatform,
 } from '../types/models';
 import {
   getCustomerDisplayName,
@@ -33,11 +34,17 @@ interface LedgerEntryDetailModalProps {
     service: AccountServiceSlot,
     customer: CustomerSubscription
   ) => void;
+  onInspectPlatformBalance?: (
+    platformType: PaymentPlatform,
+    platformAccount: string
+  ) => void;
 }
 
 const CATEGORY_LABELS: Record<LedgerCategory, string> = {
   account_open: '新开账号首期成本',
   account_renew: '账号顺延续期成本',
+  account_offboard_normal: 'AI账号正常到期结算',
+  account_offboard_early: 'AI账号退订结算(退回平台)',
   customer_onboard: '客户上车首期收款',
   customer_renew: '客户续期收款',
   customer_offboard_normal: '客户正常下车结算',
@@ -61,6 +68,7 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
   onClose,
   onInspectAccount,
   onInspectCustomer,
+  onInspectPlatformBalance,
 }) => {
   const {
     accounts,
@@ -185,6 +193,14 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
   const isIncome = entry.type === 'income';
   const hasRefund =
     isIncome && typeof entry.refundAmount === 'number' && entry.refundAmount > 0;
+  const hasPlatRefund =
+    !isIncome &&
+    typeof entry.platformRefundAmount === 'number' &&
+    entry.platformRefundAmount > 0;
+  const hasCreditOffset =
+    !isIncome &&
+    typeof entry.platformCreditUsed === 'number' &&
+    entry.platformCreditUsed > 0;
   const origAmount = entry.originalAmount ?? entry.amount;
 
   const prodMeta = resolvedContext.product
@@ -209,6 +225,8 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
       ? isIncome
         ? '服务中（未完结）'
         : '使用中（当期）'
+      : hasPlatRefund
+      ? '已退回平台余额'
       : entry.serviceStatus === 'early_ended' || hasRefund
       ? '已退费下车'
       : entry.serviceStatus === 'completed'
@@ -264,6 +282,10 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
             <Text style={styles.amountHeroLabel}>
               {hasRefund
                 ? '扣除退费后实收净额（点切币种）'
+                : hasCreditOffset
+                ? '扣除余额抵扣后新充实付投入（点切币种）'
+                : hasPlatRefund
+                ? '本期实付新投入（原支出保留不变）'
                 : isIncome
                 ? '入账收入金额（点切币种）'
                 : '成本支出金额（点切币种）'}
@@ -276,7 +298,11 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
           <Text
             style={[
               styles.amountBigNumber,
-              isIncome ? { color: '#059669' } : { color: '#E11D48' },
+              isIncome
+                ? { color: '#059669' }
+                : hasCreditOffset && entry.amount === 0
+                ? { color: '#0D9488' }
+                : { color: '#E11D48' },
             ]}
           >
             {isIncome ? '+' : '-'}
@@ -304,6 +330,62 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
                 </Text>
                 <Text style={styles.refundMinusText}>
                   -{formatMoney(entry.refundAmount!, entry.currency)}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {hasCreditOffset && (
+            <View style={styles.refundBreakdownBox}>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>本期订阅账面总价</Text>
+                <Text style={styles.kvVal}>
+                  {formatMoney(origAmount, entry.currency)}
+                </Text>
+              </View>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>
+                  平台退回余额抵扣（不重复计入总支出）
+                </Text>
+                <Text style={styles.creditPlusText}>
+                  {formatMoney(entry.platformCreditUsed!, entry.currency)}
+                </Text>
+              </View>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>本次新充值实付投入</Text>
+                <Text style={styles.refundMinusText}>
+                  -{formatMoney(entry.amount, entry.currency)}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {hasPlatRefund && (
+            <View style={styles.refundBreakdownBox}>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>本期账面订阅价</Text>
+                <Text style={styles.kvVal}>
+                  {formatMoney(origAmount, entry.currency)}
+                </Text>
+              </View>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>
+                  退回平台余额池
+                  {entry.platformRefundDate
+                    ? ` (${entry.platformRefundDate})`
+                    : ''}
+                </Text>
+                <Text style={styles.creditPlusText}>
+                  +{formatMoney(entry.platformRefundAmount!, entry.currency)}
+                </Text>
+              </View>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>该账号本期实际净消耗</Text>
+                <Text style={styles.kvVal}>
+                  {formatMoney(
+                    Math.max(0, origAmount - entry.platformRefundAmount!),
+                    entry.currency
+                  )}
                 </Text>
               </View>
             </View>
@@ -338,7 +420,7 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
                 <Text style={styles.sectionTitle}>归属 AI 账号溯源</Text>
               </View>
 
-              {resolvedContext.liveAccount && onInspectAccount && (
+              {resolvedContext.liveAccount && onInspectAccount ? (
                 <Pressable
                   onPress={() => {
                     triggerSelectionHaptic();
@@ -353,7 +435,25 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
                   <Text style={styles.jumpBtnText}>查看/设置该账号</Text>
                   <Ionicons name="chevron-forward" size={12} color="#4F46E5" />
                 </Pressable>
-              )}
+              ) : resolvedContext.platformType &&
+                resolvedContext.platformAccount &&
+                onInspectPlatformBalance ? (
+                <Pressable
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    const pt = resolvedContext.platformType!;
+                    const pa = resolvedContext.platformAccount!;
+                    onClose();
+                    setTimeout(() => {
+                      onInspectPlatformBalance(pt, pa);
+                    }, 210);
+                  }}
+                  style={styles.jumpBtnGreen}
+                >
+                  <Text style={styles.jumpBtnGreenText}>查看平台余额池</Text>
+                  <Ionicons name="chevron-forward" size={12} color="#059669" />
+                </Pressable>
+              ) : null}
             </View>
 
             <View style={styles.detailRows}>
@@ -713,6 +813,11 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '800',
     color: '#E11D48',
+  },
+  creditPlusText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#059669',
   },
   sectionCard: {
     backgroundColor: '#FAFBFD',

@@ -55,6 +55,7 @@ interface AccountEditorModalProps {
   presetDraft?: AccountPresetDraft | null;
   onClose: () => void;
   onRequestDeletePlatformAccount?: (target: PlatformDeleteTarget) => void;
+  onRequestOffboardAccount?: (account: AIAccount) => void;
 }
 
 const NEW_PLATFORM_ACCOUNT_KEY = '__new_platform_account__';
@@ -66,6 +67,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   presetDraft,
   onClose,
   onRequestDeletePlatformAccount,
+  onRequestOffboardAccount,
 }) => {
   const {
     accounts,
@@ -73,6 +75,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     upsertAccount,
     deleteAccount,
     deletePlatformAccount,
+    getAvailablePlatformCredit,
     platformSummaries,
     currencySettings,
   } = useWorkbench();
@@ -100,6 +103,8 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   const [carSize, setCarSize] = useState<CarSize>(5);
   const [flowMode, setFlowMode] = useState<FlowAccessMode>('family_invite');
   const [recordInitialExpense, setRecordInitialExpense] = useState(true);
+  const [usePlatformCredit, setUsePlatformCredit] = useState(false);
+  const [customCreditText, setCustomCreditText] = useState('');
 
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -159,11 +164,20 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setCarSize(ag?.carSize ?? 5);
       setFlowMode(fl?.flowMode ?? 'family_invite');
       setRecordInitialExpense(false);
+      setUsePlatformCredit(false);
+      setCustomCreditText('');
     } else if (presetDraft) {
       const defaultCurr: CurrencyCode =
         presetDraft.platformType === 'google_play' ? 'BOB' : 'TRY';
       const defaultTier =
         presetDraft.product === 'gemini' ? 'Ultra 20x' : 'Plus';
+      const initAvail = presetDraft.platformAccount.trim()
+        ? getAvailablePlatformCredit(
+            presetDraft.platformType,
+            presetDraft.platformAccount,
+            defaultCurr
+          )
+        : 0;
       setProduct(presetDraft.product);
       setAccountEmail('');
       setAlias('');
@@ -187,6 +201,10 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setCarSize(5);
       setFlowMode('family_invite');
       setRecordInitialExpense(true);
+      setUsePlatformCredit(
+        Boolean(presetDraft.preferUsePlatformCredit && initAvail > 0)
+      );
+      setCustomCreditText('');
     } else {
       const initProd: AIProductId =
         productFilter === 'chatgpt' ? 'chatgpt' : 'gemini';
@@ -216,6 +234,8 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setCarSize(5);
       setFlowMode('family_invite');
       setRecordInitialExpense(true);
+      setUsePlatformCredit(false);
+      setCustomCreditText('');
     }
   }, [visible, editingAccount, presetDraft, productFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -353,14 +373,22 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       const pm = PLATFORM_CATALOG[item.platformType];
       const isFirstOther =
         idx === samePlat.length && samePlat.length > 0 && otherPlat.length > 0;
+      const availBalText = item.balances
+        .filter((b) => b.available > 0)
+        .map((b) => formatMoney(b.available, b.currency))
+        .join('+');
       return {
         value: item.key,
         label: item.platformAccount,
-        subtitle: `${pm.label} · 已关联 ${item.accountCount} 个订阅`,
+        subtitle: `${pm.label} · 已关联 ${item.accountCount} 个订阅${
+          availBalText ? ` · 退回余额 ${availBalText}` : ''
+        }`,
         logo: pm.logo,
-        badgeText: `${pm.shortLabel} · ${item.accountCount}号`,
-        badgeBg: pm.bg,
-        badgeColor: pm.tint,
+        badgeText: availBalText
+          ? `余 ${availBalText}`
+          : `${pm.shortLabel} · ${item.accountCount}号`,
+        badgeBg: availBalText ? '#ECFDF5' : pm.bg,
+        badgeColor: availBalText ? '#059669' : pm.tint,
         dividerBefore: isFirstOther,
         deletable: true,
       };
@@ -519,6 +547,48 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     return Number.isNaN(parsed) ? NaN : parsed;
   }, [priceText, floatingDefaultPrice]);
 
+  const availablePlatformCredit = useMemo(() => {
+    const clean = platformAccount.trim();
+    if (!clean) return 0;
+    return getAvailablePlatformCredit(platformType, clean, currency);
+  }, [platformType, platformAccount, currency, getAvailablePlatformCredit]);
+
+  const maxDeductibleCredit = useMemo(() => {
+    if (
+      effectiveNumericPrice === undefined ||
+      Number.isNaN(effectiveNumericPrice) ||
+      effectiveNumericPrice <= 0
+    ) {
+      return 0;
+    }
+    return Number(
+      Math.min(effectiveNumericPrice, availablePlatformCredit).toFixed(2)
+    );
+  }, [effectiveNumericPrice, availablePlatformCredit]);
+
+  const parsedCustomCredit =
+    customCreditText.trim() === ''
+      ? maxDeductibleCredit
+      : Number(customCreditText);
+
+  const effectiveCreditUsed =
+    !editingAccount &&
+    recordInitialExpense &&
+    usePlatformCredit &&
+    availablePlatformCredit > 0 &&
+    !Number.isNaN(parsedCustomCredit) &&
+    parsedCustomCredit >= 0
+      ? Number(Math.min(maxDeductibleCredit, parsedCustomCredit).toFixed(2))
+      : 0;
+
+  const newRechargeExpensePreview =
+    effectiveNumericPrice !== undefined && !Number.isNaN(effectiveNumericPrice)
+      ? Math.max(
+          0,
+          Number((effectiveNumericPrice - effectiveCreditUsed).toFixed(2))
+        )
+      : 0;
+
   const handleSave = async () => {
     if (!accountEmail.trim()) {
       setErrorMsg('请填写 AI 产品账号（如邮箱或账号标识）');
@@ -548,6 +618,25 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       return;
     }
 
+    if (
+      !editingAccount &&
+      recordInitialExpense &&
+      usePlatformCredit &&
+      customCreditText.trim() !== ''
+    ) {
+      const cVal = Number(customCreditText);
+      if (Number.isNaN(cVal) || cVal < 0) {
+        setErrorMsg('请填写有效的退回余额抵扣数字');
+        return;
+      }
+      if (cVal > maxDeductibleCredit + 0.001) {
+        setErrorMsg(
+          `退回余额抵扣不能超过上限 ${formatMoney(maxDeductibleCredit, currency)}`
+        );
+        return;
+      }
+    }
+
     let services = editingAccount
       ? editingAccount.services
       : createDefaultServicesForProduct(product);
@@ -575,7 +664,10 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         currency,
         services,
       },
-      { recordInitialExpense: !editingAccount && recordInitialExpense }
+      {
+        recordInitialExpense: !editingAccount && recordInitialExpense,
+        platformCreditUsed: effectiveCreditUsed,
+      }
     );
 
     onClose();
@@ -1084,6 +1176,77 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
           </View>
         )}
 
+        {/* 新建账号时：若所选平台存在退回余额，支持手动勾选转为本次开号投入抵扣 */}
+        {!editingAccount &&
+          recordInitialExpense &&
+          availablePlatformCredit > 0 && (
+            <View style={styles.creditOffsetCard}>
+              <View style={styles.creditOffsetHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.creditOffsetTitle}>
+                    使用平台退回余额转充抵扣
+                  </Text>
+                  <Text style={styles.creditOffsetSub}>
+                    {platformAccount.trim()} 可用退回余额{' '}
+                    {formatMoney(availablePlatformCredit, currency)}
+                  </Text>
+                </View>
+                <Switch
+                  value={usePlatformCredit}
+                  onValueChange={(next) => {
+                    triggerSelectionHaptic();
+                    setUsePlatformCredit(next);
+                    setErrorMsg('');
+                  }}
+                />
+              </View>
+
+              {usePlatformCredit && (
+                <>
+                  <View style={styles.creditInputWrap}>
+                    <Text style={styles.creditSymText}>
+                      {CURRENCY_CATALOG[currency].symbol}
+                    </Text>
+                    <TextInput
+                      value={customCreditText}
+                      onChangeText={(txt) => {
+                        setCustomCreditText(txt);
+                        setErrorMsg('');
+                      }}
+                      keyboardType="decimal-pad"
+                      placeholder={`${maxDeductibleCredit}`}
+                      placeholderTextColor="#64748B"
+                      style={styles.creditTextInput}
+                    />
+                    {customCreditText.trim() === '' ? (
+                      <View style={styles.creditAutoTag}>
+                        <Text style={styles.creditAutoTagText}>
+                          自动抵扣上限
+                        </Text>
+                      </View>
+                    ) : (
+                      <Pressable
+                        hitSlop={8}
+                        onPress={() => setCustomCreditText('')}
+                      >
+                        <Ionicons
+                          name="close-circle"
+                          size={16}
+                          color={THEME.textMuted}
+                        />
+                      </Pressable>
+                    )}
+                  </View>
+                  <Text style={styles.creditPreviewText}>
+                    账本记账拆分：退回余额抵扣{' '}
+                    {formatMoney(effectiveCreditUsed, currency)}（不重复算投入） +
+                    新充值投入 -{formatMoney(newRechargeExpensePreview, currency)}
+                  </Text>
+                </>
+              )}
+            </View>
+          )}
+
         {errorMsg ? <Text style={styles.errorBanner}>{errorMsg}</Text> : null}
 
         <Pressable
@@ -1095,42 +1258,67 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         >
           <Ionicons name="checkmark-circle-outline" size={18} color="#FFFFFF" />
           <Text style={styles.primarySaveText}>
-            {editingAccount ? '保存账号设置' : '创建账号并生成服务槽位'}
+            {editingAccount
+              ? '保存账号设置'
+              : effectiveCreditUsed > 0
+              ? `创建账号 · 记新充投入 -${formatMoney(newRechargeExpensePreview, currency)}`
+              : '创建账号并生成服务槽位'}
           </Text>
         </Pressable>
 
         {editingAccount && (
-          <Pressable
-            onPress={async () => {
-              triggerSelectionHaptic();
-              if (!confirmDelete) {
-                setConfirmDelete(true);
-                return;
-              }
-              await deleteAccount(editingAccount.id);
-              onClose();
-            }}
-            style={[
-              styles.deleteBtn,
-              confirmDelete && styles.deleteBtnConfirm,
-            ]}
-          >
-            <Ionicons
-              name="trash-outline"
-              size={15}
-              color={confirmDelete ? '#FFFFFF' : THEME.danger}
-            />
-            <Text
+          <View style={styles.editBottomActions}>
+            {onRequestOffboardAccount && (
+              <Pressable
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  const targetAcc = editingAccount;
+                  onClose();
+                  setTimeout(() => {
+                    onRequestOffboardAccount(targetAcc);
+                  }, 210);
+                }}
+                style={styles.offboardAccBtn}
+              >
+                <Ionicons name="log-out-outline" size={16} color="#B45309" />
+                <Text style={styles.offboardAccBtnText}>
+                  办理账号退出结算（按比例退回平台余额 / 客户换车）
+                </Text>
+              </Pressable>
+            )}
+
+            <Pressable
+              onPress={async () => {
+                triggerSelectionHaptic();
+                if (!confirmDelete) {
+                  setConfirmDelete(true);
+                  return;
+                }
+                await deleteAccount(editingAccount.id);
+                onClose();
+              }}
               style={[
-                styles.deleteBtnText,
-                confirmDelete && { color: '#FFFFFF' },
+                styles.deleteBtn,
+                confirmDelete && styles.deleteBtnConfirm,
               ]}
             >
-              {confirmDelete
-                ? '再次点击确认删除该账号及下属客户'
-                : '删除此 AI 账号'}
-            </Text>
-          </Pressable>
+              <Ionicons
+                name="trash-outline"
+                size={15}
+                color={confirmDelete ? '#FFFFFF' : THEME.danger}
+              />
+              <Text
+                style={[
+                  styles.deleteBtnText,
+                  confirmDelete && { color: '#FFFFFF' },
+                ]}
+              >
+                {confirmDelete
+                  ? '再次点击确认直接删除该账号及下属客户'
+                  : '误录直接删除此账号（不计退回平台余额）'}
+              </Text>
+            </Pressable>
+          </View>
         )}
       </ScrollView>
     </SwipeableBottomSheet>
@@ -1408,6 +1596,92 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: THEME.textMuted,
     marginTop: 1.5,
+  },
+  creditOffsetCard: {
+    backgroundColor: '#ECFDF5',
+    borderRadius: 13,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    gap: 8,
+  },
+  creditOffsetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  creditOffsetTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  creditOffsetSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#047857',
+    marginTop: 1.5,
+  },
+  creditInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    paddingHorizontal: 10,
+    minHeight: 40,
+    gap: 4,
+  },
+  creditSymText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#059669',
+  },
+  creditTextInput: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: THEME.textPrimary,
+    paddingVertical: 6,
+  },
+  creditAutoTag: {
+    backgroundColor: '#D1FAE5',
+    paddingHorizontal: 6.5,
+    paddingVertical: 2.5,
+    borderRadius: 6,
+  },
+  creditAutoTagText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#065F46',
+  },
+  creditPreviewText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#065F46',
+    lineHeight: 15.5,
+  },
+  editBottomActions: {
+    gap: 8,
+    marginTop: 2,
+  },
+  offboardAccBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: 12,
+    paddingVertical: 11.5,
+    paddingHorizontal: 10,
+  },
+  offboardAccBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#B45309',
   },
   errorBanner: {
     color: THEME.danger,

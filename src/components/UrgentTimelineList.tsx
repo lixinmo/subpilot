@@ -278,6 +278,11 @@ interface UrgentTimelineListProps {
     service: AccountServiceSlot,
     customer: CustomerSubscription
   ) => void;
+  onTransferCustomer: (
+    account: AIAccount,
+    service: AccountServiceSlot,
+    customer: CustomerSubscription
+  ) => void;
   onOffboardCustomer: (
     account: AIAccount,
     service: AccountServiceSlot,
@@ -291,6 +296,7 @@ export const UrgentTimelineList: React.FC<UrgentTimelineListProps> = ({
   onToggleGroup,
   onEditAccount,
   onEditCustomer,
+  onTransferCustomer,
   onOffboardCustomer,
 }) => {
   const {
@@ -421,51 +427,47 @@ export const UrgentTimelineList: React.FC<UrgentTimelineListProps> = ({
                     </Pressable>
                   </View>
 
-                  <View style={styles.midRow}>
-                    <View style={styles.accMainCol}>
-                      <View style={styles.titleLine}>
-                        <Ionicons
-                          name="person-circle-outline"
-                          size={15.5}
-                          color={svcMeta.badgeColor}
-                        />
-                        <Text numberOfLines={1} style={styles.mainTitle}>
-                          {getCustomerDisplayName(customer)}
-                        </Text>
-                        <View
-                          style={[
-                            styles.svcPillWithLogo,
-                            { backgroundColor: svcMeta.badgeBg },
-                          ]}
-                        >
-                          <Image
-                            source={prodMeta.logo}
-                            style={styles.svcMiniLogo}
-                            resizeMode="contain"
-                          />
-                          <Text
-                            style={[
-                              styles.svcPillText,
-                              { color: svcMeta.badgeColor },
-                            ]}
-                          >
-                            {svcMeta.shortName}
-                            {service.type === 'flow' && customer.flowMode
-                              ? `·${
-                                  customer.flowMode === 'login'
-                                    ? '登号'
-                                    : '家庭组'
-                                }`
-                              : ''}
-                          </Text>
-                        </View>
-                      </View>
-
-                      <Text numberOfLines={1} style={styles.subMeta}>
-                        归属：{account.alias || account.accountEmail}
-                        {idSummary ? ` · ${idSummary}` : ''}
+                  <View style={styles.titleLine}>
+                    <Ionicons
+                      name="person-circle-outline"
+                      size={15.5}
+                      color={svcMeta.badgeColor}
+                    />
+                    <Text numberOfLines={1} style={styles.mainTitle}>
+                      {getCustomerDisplayName(customer)}
+                    </Text>
+                    <View
+                      style={[
+                        styles.svcPillWithLogo,
+                        { backgroundColor: svcMeta.badgeBg },
+                      ]}
+                    >
+                      <Image
+                        source={prodMeta.logo}
+                        style={styles.svcMiniLogo}
+                        resizeMode="contain"
+                      />
+                      <Text
+                        style={[
+                          styles.svcPillText,
+                          { color: svcMeta.badgeColor },
+                        ]}
+                      >
+                        {svcMeta.shortName}
+                        {service.type === 'flow' && customer.flowMode
+                          ? `·${
+                              customer.flowMode === 'login' ? '登号' : '家庭组'
+                            }`
+                          : ''}
                       </Text>
                     </View>
+                  </View>
+
+                  <View style={styles.innerBottomLine}>
+                    <Text numberOfLines={1} style={styles.innerRowSub}>
+                      归属：{account.alias || account.accountEmail}
+                      {idSummary ? ` · ${idSummary}` : ''}
+                    </Text>
 
                     <View style={styles.custBtns}>
                       <Pressable
@@ -483,6 +485,17 @@ export const UrgentTimelineList: React.FC<UrgentTimelineListProps> = ({
                         style={styles.plusBtn}
                       >
                         <Text style={styles.plusBtnText}>+1月</Text>
+                      </Pressable>
+                      <Pressable
+                        hitSlop={5}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          triggerSelectionHaptic();
+                          onTransferCustomer(account, service, customer);
+                        }}
+                        style={styles.miniTransferBtn}
+                      >
+                        <Text style={styles.miniTransferBtnText}>平移</Text>
                       </Pressable>
                       <Pressable
                         hitSlop={5}
@@ -781,6 +794,24 @@ export const UrgentTimelineList: React.FC<UrgentTimelineListProps> = ({
                                 >
                                   <Text style={styles.miniPlusBtnText}>
                                     +1月
+                                  </Text>
+                                </Pressable>
+
+                                <Pressable
+                                  hitSlop={5}
+                                  onPress={(e) => {
+                                    e.stopPropagation();
+                                    triggerSelectionHaptic();
+                                    onTransferCustomer(
+                                      account,
+                                      service,
+                                      customer
+                                    );
+                                  }}
+                                  style={styles.miniTransferBtn}
+                                >
+                                  <Text style={styles.miniTransferBtnText}>
+                                    平移
                                   </Text>
                                 </Pressable>
 
@@ -1089,6 +1120,24 @@ export const UrgentTimelineList: React.FC<UrgentTimelineListProps> = ({
                                 style={styles.miniPlusBtn}
                               >
                                 <Text style={styles.miniPlusBtnText}>+1月</Text>
+                              </Pressable>
+
+                              <Pressable
+                                hitSlop={5}
+                                onPress={(e) => {
+                                  e.stopPropagation();
+                                  triggerSelectionHaptic();
+                                  onTransferCustomer(
+                                    account,
+                                    service,
+                                    customer
+                                  );
+                                }}
+                                style={styles.miniTransferBtn}
+                              >
+                                <Text style={styles.miniTransferBtnText}>
+                                  平移
+                                </Text>
                               </Pressable>
 
                               <Pressable
@@ -1499,6 +1548,19 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '800',
     color: '#4F46E5',
+  },
+  miniTransferBtn: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  miniTransferBtnText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#334155',
   },
   miniOffboardBtn: {
     backgroundColor: '#F0FDFA',

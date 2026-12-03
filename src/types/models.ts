@@ -179,6 +179,8 @@ export interface AccountPresetDraft {
   platformType: PaymentPlatform;
   platformAccount: string;
   subscriptionChannel: SubscriptionChannel;
+  /** 从平台退回余额池直接发起新开号时，默认勾选使用平台退回余额抵扣 */
+  preferUsePlatformCredit?: boolean;
 }
 
 /**
@@ -226,6 +228,8 @@ export type LedgerServiceStatus = 'in_progress' | 'completed' | 'early_ended';
 export type LedgerCategory =
   | 'account_open'             // 新建账号首期成本
   | 'account_renew'            // 账号顺延+1月成本
+  | 'account_offboard_normal'  // 兼容未补录旧AI账号正常到期退出成本
+  | 'account_offboard_early'   // 兼容未补录旧AI账号提前退出成本（含退回平台标注）
   | 'customer_onboard'         // 客户上车首期收款
   | 'customer_renew'           // 客户+1月续费收款
   | 'customer_offboard_normal' // 兼容未补录旧客正常下车收款
@@ -237,21 +241,33 @@ export interface LedgerEntry {
   id: string;
   type: LedgerEntryType;
   category: LedgerCategory;
-  /** 履约状态：in_progress(服务中/未完结) | completed(已完结) | early_ended(提前下车已退费结算) */
+  /** 履约状态：in_progress(服务中/未完结) | completed(已完结) | early_ended(提前下车/退订结算) */
   serviceStatus?: LedgerServiceStatus;
   /** 发生日期 YYYY-MM-DD（用于按日期统计/筛选收入与支出明细） */
   date: string;
   /** 精确创建时间 ISO */
   createdAt: string;
-  /** 实际净入账金额（提前下车时 = originalAmount - refundAmount） */
+  /**
+   * 实际计入总账收支的净额：
+   * - 收入单：提前下车时 = originalAmount - refundAmount
+   * - 支出单（实付新投入口径）：= 新充值实付金额（退回平台时不扣减原投入；下次使用平台退回余额抵扣时仅计入新充值部分，避免重复计算投入）
+   */
   amount: number;
   currency: CurrencyCode;
-  /** 原收款金额（当发生提前下车退费时保留原收款供对照） */
+  /** 原收款金额 / 账号本期账面订阅总价（含退回余额抵扣+新充值） */
   originalAmount?: number;
-  /** 原账单内附带的退费金额（提前下车时显示 -refundAmount） */
+  /** 客户原账单内附带的退费金额（提前下车时显示 -refundAmount） */
   refundAmount?: number;
-  /** 提前下车退费发生日期 YYYY-MM-DD */
+  /** 客户提前下车退费发生日期 YYYY-MM-DD */
   refundDate?: string;
+  /** AI 账号提前退出时，按比例退回到对应平台账号的金额（转入平台余额池，不直接冲减原实付投入） */
+  platformRefundAmount?: number;
+  /** AI 账号退回平台发生日期 YYYY-MM-DD */
+  platformRefundDate?: string;
+  /** AI 账号开号/续费时，手动从该平台退回余额池抵扣的金额（不重复计入总支出） */
+  platformCreditUsed?: number;
+  /** AI 账号开号/续费时，除退回余额抵扣外实际新充值的金额 */
+  newRechargeAmount?: number;
   /** 本期服务截止/到期日 YYYY-MM-DD（供账本展示周期） */
   periodEndDate?: string;
   product?: AIProductId;
@@ -318,6 +334,40 @@ export interface CloudBackupConfig {
   autoSyncOnChange: boolean;
 }
 
+/**
+ * 平台账号退回余额池流水（记录每个平台账号从 AI 账号退下来的钱，以及后续手动转为续费/新开号充值的抵扣明细）
+ */
+export type PlatformBalanceRecordType = 'refund_in' | 'credit_use';
+
+export type PlatformBalanceRecordSource =
+  | 'account_offboard'
+  | 'manual_refund'
+  | 'account_renew'
+  | 'account_open';
+
+export interface PlatformBalanceRecord {
+  id: string;
+  type: PlatformBalanceRecordType;
+  source: PlatformBalanceRecordSource;
+  /** 发生日期 YYYY-MM-DD */
+  date: string;
+  createdAt: string;
+  platformType: PaymentPlatform;
+  platformAccount: string;
+  currency: CurrencyCode;
+  /** 正数金额：refund_in 表示退入平台余额，credit_use 表示抵扣转充使用 */
+  amount: number;
+  product?: AIProductId;
+  accountId?: string;
+  accountLabel?: string;
+  accountEmail?: string;
+  subscriptionChannel?: SubscriptionChannel;
+  tier?: string;
+  /** 关联的账本支出流水 ID（删除对应账单时同步回滚抵扣记录） */
+  linkedLedgerEntryId?: string;
+  note?: string;
+}
+
 export interface BackupSnapshotPayload {
   schemaVersion: number;
   exportedAt: string;
@@ -327,4 +377,5 @@ export interface BackupSnapshotPayload {
   customerHistory?: CustomerHistoryRecord[];
   platformAccounts?: SavedPlatformAccount[];
   customerArchives?: CustomerArchiveRecord[];
+  platformBalanceRecords?: PlatformBalanceRecord[];
 }

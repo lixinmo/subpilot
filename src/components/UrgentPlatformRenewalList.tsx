@@ -125,17 +125,31 @@ interface UrgentPlatformRenewalListProps {
   expandedIds: Record<string, boolean>;
   onToggleGroup: (id: string, focusInfo: FocusedContextInfo) => void;
   onEditAccount: (account: AIAccount) => void;
+  onRenewAccountWithCheck: (account: AIAccount) => void;
+  onOffboardAccount: (account: AIAccount) => void;
+  onInspectPlatformBalance?: (
+    platformType: PaymentPlatform,
+    platformAccount: string
+  ) => void;
 }
 
 export const UrgentPlatformRenewalList: React.FC<
   UrgentPlatformRenewalListProps
-> = ({ accounts, expandedIds, onToggleGroup, onEditAccount }) => {
+> = ({
+  accounts,
+  expandedIds,
+  onToggleGroup,
+  onEditAccount,
+  onRenewAccountWithCheck,
+  onOffboardAccount,
+  onInspectPlatformBalance,
+}) => {
   const {
     productFilter,
     focusedGroup,
+    platformSummaries,
     currencySettings,
     toggleDisplayCurrency,
-    quickRenewAccount,
   } = useWorkbench();
 
   const buckets = useMemo(
@@ -196,6 +210,16 @@ export const UrgentPlatformRenewalList: React.FC<
           )
         );
         const mergedStats = countMergedCustomersForStats(platCustomerRefs);
+        const matchedPlatSummary = bucket.platformAccount
+          ? platformSummaries.find(
+              (p) =>
+                p.platformType === bucket.platformType &&
+                p.platformAccount.toLowerCase() ===
+                  bucket.platformAccount.toLowerCase()
+            )
+          : undefined;
+        const availBalances =
+          matchedPlatSummary?.balances.filter((b) => b.available > 0) ?? [];
 
         const accentBarColor = hasUrgent
           ? bucket.nearestStatus.textColor
@@ -366,6 +390,39 @@ export const UrgentPlatformRenewalList: React.FC<
                       最早 {bucket.nearestAccount.renewalDate} · 关联{' '}
                       {bucket.accounts.length} 号 · 周期共 {cycleTotalText}
                     </Text>
+                    {availBalances.length > 0 && bucket.platformAccount ? (
+                      <Pressable
+                        hitSlop={5}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          triggerSelectionHaptic();
+                          onInspectPlatformBalance?.(
+                            bucket.platformType,
+                            bucket.platformAccount
+                          );
+                        }}
+                        style={styles.availCreditInlineBtn}
+                      >
+                        <Ionicons
+                          name="wallet-outline"
+                          size={11}
+                          color="#059669"
+                        />
+                        <Text style={styles.availCreditInlineText}>
+                          平台可用退回余额{' '}
+                          {availBalances
+                            .map((b) =>
+                              formatMoney(
+                                b.available,
+                                b.currency,
+                                currencySettings
+                              )
+                            )
+                            .join('+')}{' '}
+                          (续费可抵扣)
+                        </Text>
+                      </Pressable>
+                    ) : null}
                   </View>
 
                   <Pressable
@@ -508,27 +565,40 @@ export const UrgentPlatformRenewalList: React.FC<
                               {custCount} 客
                             </Text>
 
-                            <Pressable
-                              hitSlop={5}
-                              onPress={(e) => {
-                                e.stopPropagation();
-                                triggerImpactHaptic();
-                                quickRenewAccount(acc.id, 1);
-                              }}
-                              style={[
-                                styles.quickRenewBtn,
-                                { backgroundColor: prodMeta.accentSoft },
-                              ]}
-                            >
-                              <Text
+                            <View style={styles.accActionBtns}>
+                              <Pressable
+                                hitSlop={5}
+                                onPress={(e) => {
+                                  e.stopPropagation();
+                                  triggerImpactHaptic();
+                                  onRenewAccountWithCheck(acc);
+                                }}
                                 style={[
-                                  styles.quickRenewBtnText,
-                                  { color: prodMeta.accent },
+                                  styles.quickRenewBtn,
+                                  { backgroundColor: prodMeta.accentSoft },
                                 ]}
                               >
-                                +1月
-                              </Text>
-                            </Pressable>
+                                <Text
+                                  style={[
+                                    styles.quickRenewBtnText,
+                                    { color: prodMeta.accent },
+                                  ]}
+                                >
+                                  +1月
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                hitSlop={5}
+                                onPress={(e) => {
+                                  e.stopPropagation();
+                                  triggerSelectionHaptic();
+                                  onOffboardAccount(acc);
+                                }}
+                                style={styles.exitAccBtn}
+                              >
+                                <Text style={styles.exitAccBtnText}>退出</Text>
+                              </Pressable>
+                            </View>
                           </View>
                         </Pressable>
                       );
@@ -825,5 +895,42 @@ const styles = StyleSheet.create({
   quickRenewBtnText: {
     fontSize: 10.5,
     fontWeight: '800',
+  },
+  accActionBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  exitAccBtn: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 6.5,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  exitAccBtnText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#B45309',
+  },
+  availCreditInlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 3.5,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 6.5,
+    paddingVertical: 2,
+    borderRadius: 6,
+    marginTop: 2,
+  },
+  availCreditInlineText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#065F46',
   },
 });

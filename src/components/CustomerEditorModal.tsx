@@ -69,6 +69,11 @@ interface CustomerEditorModalProps {
     service: AccountServiceSlot;
     customer: CustomerSubscription;
   }) => void;
+  onRequestTransfer?: (params: {
+    account: AIAccount;
+    service: AccountServiceSlot;
+    customer: CustomerSubscription;
+  }) => void;
 }
 
 export const CustomerEditorModal: React.FC<CustomerEditorModalProps> = ({
@@ -76,6 +81,7 @@ export const CustomerEditorModal: React.FC<CustomerEditorModalProps> = ({
   target,
   onClose,
   onRequestOffboard,
+  onRequestTransfer,
 }) => {
   const {
     accounts,
@@ -1340,6 +1346,28 @@ export const CustomerEditorModal: React.FC<CustomerEditorModalProps> = ({
 
           {customer && (
             <View style={styles.editBottomActions}>
+              {onRequestTransfer && (
+                <Pressable
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    onClose();
+                    setTimeout(() => {
+                      onRequestTransfer({ account, service, customer });
+                    }, 210);
+                  }}
+                  style={styles.transferTriggerBtn}
+                >
+                  <Ionicons
+                    name="swap-horizontal-outline"
+                    size={16}
+                    color="#4F46E5"
+                  />
+                  <Text style={styles.transferTriggerText}>
+                    平移换车（迁移至其他同产品 AI 账号 · 不重复记账）
+                  </Text>
+                </Pressable>
+              )}
+
               {onRequestOffboard && (
                 <Pressable
                   onPress={() => {
@@ -1701,6 +1729,23 @@ const styles = StyleSheet.create({
   editBottomActions: {
     gap: 8,
     marginTop: 2,
+  },
+  transferTriggerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    borderRadius: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+  },
+  transferTriggerText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#4F46E5',
   },
   offboardTriggerBtn: {
     flexDirection: 'row',

@@ -14,6 +14,7 @@ import {
   CustomerHistoryRecord,
   CustomerSubscription,
   LedgerEntry,
+  PlatformBalanceRecord,
   SavedPlatformAccount,
 } from '../types/models';
 import {
@@ -30,6 +31,7 @@ const STORAGE_KEYS = {
   CUSTOMER_HISTORY: '@subpilot/customer_history_v1',
   CUSTOMER_ARCHIVES: '@subpilot/customer_profiles_v1',
   PLATFORM_ACCOUNTS: '@subpilot/platform_accounts_v1',
+  PLATFORM_BALANCE_RECORDS: '@subpilot/platform_balances_v1',
   CLOUD_SESSION: '@subpilot/cloud_session_v1',
   CLOUD_CONFIG: '@subpilot/cloud_config_v1',
 };
@@ -212,6 +214,28 @@ export const storageRepository = {
     await AsyncStorage.setItem(
       STORAGE_KEYS.PLATFORM_ACCOUNTS,
       JSON.stringify(list)
+    );
+  },
+
+  async loadPlatformBalanceRecords(): Promise<PlatformBalanceRecord[]> {
+    try {
+      const raw = await AsyncStorage.getItem(
+        STORAGE_KEYS.PLATFORM_BALANCE_RECORDS
+      );
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as PlatformBalanceRecord[]) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  async savePlatformBalanceRecords(
+    records: PlatformBalanceRecord[]
+  ): Promise<void> {
+    await AsyncStorage.setItem(
+      STORAGE_KEYS.PLATFORM_BALANCE_RECORDS,
+      JSON.stringify(records)
     );
   },
 

@@ -18,6 +18,7 @@ import {
   CarSize,
   CustomerSubscription,
   FlowAccessMode,
+  PaymentPlatform,
 } from '../types/models';
 import {
   countMergedCustomersForStats,
@@ -48,8 +49,19 @@ interface AccountPerspectiveListProps {
   expandedIds: Record<string, boolean>;
   onToggleCard: (id: string, focusInfo: FocusedContextInfo) => void;
   onEditAccount: (account: AIAccount) => void;
+  onRenewAccountWithCheck: (account: AIAccount) => void;
+  onOffboardAccount: (account: AIAccount) => void;
+  onInspectPlatformBalance?: (
+    platformType: PaymentPlatform,
+    platformAccount: string
+  ) => void;
   onAddCustomer: (account: AIAccount, service: AccountServiceSlot) => void;
   onEditCustomer: (
+    account: AIAccount,
+    service: AccountServiceSlot,
+    customer: CustomerSubscription
+  ) => void;
+  onTransferCustomer: (
     account: AIAccount,
     service: AccountServiceSlot,
     customer: CustomerSubscription
@@ -83,8 +95,12 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
   expandedIds,
   onToggleCard,
   onEditAccount,
+  onRenewAccountWithCheck,
+  onOffboardAccount,
+  onInspectPlatformBalance,
   onAddCustomer,
   onEditCustomer,
+  onTransferCustomer,
   onOffboardCustomer,
 }) => {
   const {
@@ -93,7 +109,6 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
     platformSummaries,
     currencySettings,
     toggleDisplayCurrency,
-    quickRenewAccount,
     quickRenewCustomer,
     updateServiceCarSize,
     updateServiceFlowMode,
@@ -326,6 +341,37 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                         </Text>
                       </View>
                     ) : null}
+
+                    {account.platformAccount &&
+                    sharedPlatSummary &&
+                    sharedPlatSummary.balances.some((b) => b.available > 0) ? (
+                      <Pressable
+                        hitSlop={6}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          triggerSelectionHaptic();
+                          onInspectPlatformBalance?.(
+                            account.platformType,
+                            account.platformAccount
+                          );
+                        }}
+                        style={styles.platAvailBadge}
+                      >
+                        <Text style={styles.platAvailBadgeText}>
+                          退余{' '}
+                          {sharedPlatSummary.balances
+                            .filter((b) => b.available > 0)
+                            .map((b) =>
+                              formatMoney(
+                                b.available,
+                                b.currency,
+                                currencySettings
+                              )
+                            )
+                            .join('+')}
+                        </Text>
+                      </Pressable>
+                    ) : null}
                   </View>
 
                   <View style={styles.channelRightSide}>
@@ -403,18 +449,16 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                     >
                       <Ionicons
                         name="options-outline"
-                        size={14}
+                        size={13.5}
                         color={THEME.textPrimary}
                       />
-                      <Text style={styles.secondaryActionText}>
-                        设置续费/类别/渠道
-                      </Text>
+                      <Text style={styles.secondaryActionText}>设置</Text>
                     </Pressable>
 
                     <Pressable
                       onPress={() => {
                         triggerImpactHaptic();
-                        quickRenewAccount(account.id, 1);
+                        onRenewAccountWithCheck(account);
                       }}
                       style={[
                         styles.quickRenewAccBtn,
@@ -434,6 +478,21 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                       >
                         顺延+1月(记成本)
                       </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        onOffboardAccount(account);
+                      }}
+                      style={styles.offboardAccActionBtn}
+                    >
+                      <Ionicons
+                        name="log-out-outline"
+                        size={13.5}
+                        color="#B45309"
+                      />
+                      <Text style={styles.offboardAccActionText}>退出结算</Text>
                     </Pressable>
                   </View>
 
@@ -735,6 +794,23 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                         >
                                           <Text style={styles.plusMonthText}>
                                             +1月
+                                          </Text>
+                                        </Pressable>
+                                        <Pressable
+                                          hitSlop={5}
+                                          onPress={(e) => {
+                                            e.stopPropagation();
+                                            triggerSelectionHaptic();
+                                            onTransferCustomer(
+                                              account,
+                                              svc,
+                                              cust
+                                            );
+                                          }}
+                                          style={styles.transferChip}
+                                        >
+                                          <Text style={styles.transferChipText}>
+                                            平移
                                           </Text>
                                         </Pressable>
                                         <Pressable
@@ -1052,11 +1128,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   secondaryActionBtn: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 4,
+    paddingHorizontal: 10,
     paddingVertical: 7.5,
     borderRadius: 10,
     backgroundColor: '#F8FAFC',
@@ -1064,22 +1140,54 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
   },
   secondaryActionText: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 11.5,
+    fontWeight: '700',
     color: THEME.textPrimary,
   },
   quickRenewAccBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 7.5,
     borderRadius: 10,
   },
   quickRenewAccText: {
     fontSize: 11.5,
     fontWeight: '700',
+  },
+  offboardAccActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3.5,
+    paddingHorizontal: 9.5,
+    paddingVertical: 7.5,
+    borderRadius: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  offboardAccActionText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#B45309',
+  },
+  platAvailBadge: {
+    backgroundColor: '#D1FAE5',
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    flexShrink: 0,
+  },
+  platAvailBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#065F46',
   },
   servicesStack: {
     gap: 9,
@@ -1261,6 +1369,19 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
     color: '#4F46E5',
+  },
+  transferChip: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  transferChipText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#334155',
   },
   offboardChip: {
     backgroundColor: '#F0FDFA',

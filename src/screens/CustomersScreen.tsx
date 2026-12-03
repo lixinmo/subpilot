@@ -61,6 +61,11 @@ interface CustomersScreenProps {
     service: AccountServiceSlot,
     customer: CustomerSubscription
   ) => void;
+  onTransferCustomer: (
+    account: AIAccount,
+    service: AccountServiceSlot,
+    customer: CustomerSubscription
+  ) => void;
   onOffboardCustomer: (
     account: AIAccount,
     service: AccountServiceSlot,
@@ -71,6 +76,7 @@ interface CustomersScreenProps {
 export const CustomersScreen: React.FC<CustomersScreenProps> = ({
   onAddCustomerWithPrefill,
   onEditCustomer,
+  onTransferCustomer,
   onOffboardCustomer,
 }) => {
   const {
@@ -957,6 +963,22 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
                                         onPress={(e) => {
                                           e.stopPropagation();
                                           triggerSelectionHaptic();
+                                          onTransferCustomer(
+                                            ref.account,
+                                            ref.service,
+                                            ref.customer
+                                          );
+                                        }}
+                                        style={styles.transferBtn}
+                                      >
+                                        <Text style={styles.transferBtnText}>
+                                          平移
+                                        </Text>
+                                      </Pressable>
+                                      <Pressable
+                                        onPress={(e) => {
+                                          e.stopPropagation();
+                                          triggerSelectionHaptic();
                                           onOffboardCustomer(
                                             ref.account,
                                             ref.service,
@@ -1691,6 +1713,19 @@ const styles = StyleSheet.create({
   },
   plusBtnText: {
     color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  transferBtn: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 7.5,
+    paddingVertical: 4.5,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+  },
+  transferBtnText: {
+    color: '#4F46E5',
     fontSize: 11,
     fontWeight: '800',
   },

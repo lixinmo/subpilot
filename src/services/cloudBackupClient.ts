@@ -6,6 +6,7 @@ import {
   CustomerArchiveRecord,
   CustomerHistoryRecord,
   LedgerEntry,
+  PlatformBalanceRecord,
   SavedPlatformAccount,
 } from '../types/models';
 
@@ -72,6 +73,7 @@ export const cloudBackupClient = {
     customerHistory?: CustomerHistoryRecord[];
     platformAccounts?: SavedPlatformAccount[];
     customerArchives?: CustomerArchiveRecord[];
+    platformBalanceRecords?: PlatformBalanceRecord[];
   }): Promise<{ syncedAt: string }> {
     const base = normalizeBaseUrl(params.serverBaseUrl);
     if (!base) {
@@ -81,7 +83,7 @@ export const cloudBackupClient = {
     }
 
     const payload: BackupSnapshotPayload = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       exportedAt: new Date().toISOString(),
       accounts: params.accounts,
       currencySettings: params.currencySettings,
@@ -89,6 +91,7 @@ export const cloudBackupClient = {
       customerHistory: params.customerHistory,
       platformAccounts: params.platformAccounts,
       customerArchives: params.customerArchives,
+      platformBalanceRecords: params.platformBalanceRecords,
     };
 
     const response = await fetch(`${base}/api/backup/snapshot`, {

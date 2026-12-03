@@ -14,7 +14,12 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import { AccountEditorModal } from '../components/AccountEditorModal';
+import { AccountOffboardModal } from '../components/AccountOffboardModal';
 import { AccountPerspectiveList } from '../components/AccountPerspectiveList';
+import {
+  AccountRenewModal,
+  AccountRenewTarget,
+} from '../components/AccountRenewModal';
 import { triggerSelectionHaptic } from '../components/AnimatedPrimitives';
 import { CloudAccountModal } from '../components/CloudAccountModal';
 import {
@@ -25,9 +30,17 @@ import {
   CustomerOffboardModal,
   CustomerOffboardTarget,
 } from '../components/CustomerOffboardModal';
+import {
+  CustomerTransferModal,
+  CustomerTransferTarget,
+} from '../components/CustomerTransferModal';
 import { ExchangeRateModal } from '../components/ExchangeRateModal';
 import { GroupedPerspectiveList } from '../components/GroupedPerspectiveList';
 import { PerspectiveFilterBar } from '../components/PerspectiveFilterBar';
+import {
+  PlatformBalanceModal,
+  PlatformBalanceTarget,
+} from '../components/PlatformBalanceModal';
 import {
   PlatformDeleteModal,
   PlatformDeleteTarget,
@@ -113,6 +126,8 @@ export const WorkbenchScreen: React.FC = () => {
     focusedGroup,
     setFocusedGroup,
     cloudSession,
+    getAvailablePlatformCredit,
+    quickRenewAccount,
   } = useWorkbench();
 
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -121,8 +136,18 @@ export const WorkbenchScreen: React.FC = () => {
   const [presetAccountDraft, setPresetAccountDraft] =
     useState<AccountPresetDraft | null>(null);
 
+  const [accountOffboardTarget, setAccountOffboardTarget] =
+    useState<AIAccount | null>(null);
+  const [accountRenewTarget, setAccountRenewTarget] =
+    useState<AccountRenewTarget | null>(null);
+  const [platformBalanceTarget, setPlatformBalanceTarget] =
+    useState<PlatformBalanceTarget | null>(null);
+
   const [customerTarget, setCustomerTarget] =
     useState<CustomerEditorTarget | null>(null);
+
+  const [transferTarget, setTransferTarget] =
+    useState<CustomerTransferTarget | null>(null);
 
   const [offboardTarget, setOffboardTarget] =
     useState<CustomerOffboardTarget | null>(null);
@@ -132,6 +157,21 @@ export const WorkbenchScreen: React.FC = () => {
 
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [rateModalOpen, setRateModalOpen] = useState(false);
+
+  const handleRenewAccountWithCheck = (acc: AIAccount) => {
+    const avail = acc.platformAccount.trim()
+      ? getAvailablePlatformCredit(
+          acc.platformType,
+          acc.platformAccount,
+          acc.currency
+        )
+      : 0;
+    if (avail > 0) {
+      setAccountRenewTarget({ account: acc, preferUsePlatformCredit: false });
+    } else {
+      quickRenewAccount(acc.id, 1);
+    }
+  };
 
   const visibleAccounts = useMemo(() => {
     const base =
@@ -385,6 +425,9 @@ export const WorkbenchScreen: React.FC = () => {
                 onEditCustomer={(account, service, customer) => {
                   setCustomerTarget({ account, service, customer });
                 }}
+                onTransferCustomer={(account, service, customer) => {
+                  setTransferTarget({ account, service, customer });
+                }}
                 onOffboardCustomer={(account, service, customer) => {
                   setOffboardTarget({ account, service, customer });
                 }}
@@ -400,11 +443,19 @@ export const WorkbenchScreen: React.FC = () => {
                     setPresetAccountDraft(null);
                     setAccountModalOpen(true);
                   }}
+                  onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                  onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
+                  onInspectPlatformBalance={(platformType, platformAccount) =>
+                    setPlatformBalanceTarget({ platformType, platformAccount })
+                  }
                   onAddCustomer={(account, service) => {
                     setCustomerTarget({ account, service });
                   }}
                   onEditCustomer={(account, service, customer) => {
                     setCustomerTarget({ account, service, customer });
+                  }}
+                  onTransferCustomer={(account, service, customer) => {
+                    setTransferTarget({ account, service, customer });
                   }}
                   onOffboardCustomer={(account, service, customer) => {
                     setOffboardTarget({ account, service, customer });
@@ -420,6 +471,11 @@ export const WorkbenchScreen: React.FC = () => {
                     setPresetAccountDraft(null);
                     setAccountModalOpen(true);
                   }}
+                  onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                  onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
+                  onInspectPlatformBalance={(platformType, platformAccount) =>
+                    setPlatformBalanceTarget({ platformType, platformAccount })
+                  }
                 />
               )
             ) : perspective === 'by_account' ? (
@@ -432,11 +488,19 @@ export const WorkbenchScreen: React.FC = () => {
                   setPresetAccountDraft(null);
                   setAccountModalOpen(true);
                 }}
+                onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
+                onInspectPlatformBalance={(platformType, platformAccount) =>
+                  setPlatformBalanceTarget({ platformType, platformAccount })
+                }
                 onAddCustomer={(account, service) => {
                   setCustomerTarget({ account, service });
                 }}
                 onEditCustomer={(account, service, customer) => {
                   setCustomerTarget({ account, service, customer });
+                }}
+                onTransferCustomer={(account, service, customer) => {
+                  setTransferTarget({ account, service, customer });
                 }}
                 onOffboardCustomer={(account, service, customer) => {
                   setOffboardTarget({ account, service, customer });
@@ -453,6 +517,11 @@ export const WorkbenchScreen: React.FC = () => {
                   setPresetAccountDraft(null);
                   setAccountModalOpen(true);
                 }}
+                onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
+                onInspectPlatformBalance={(platformType, platformAccount) =>
+                  setPlatformBalanceTarget({ platformType, platformAccount })
+                }
                 onCreateAccountWithPreset={(preset) => {
                   setEditingAccount(null);
                   setPresetAccountDraft(preset);
@@ -466,6 +535,9 @@ export const WorkbenchScreen: React.FC = () => {
                 }}
                 onEditCustomer={(account, service, customer) => {
                   setCustomerTarget({ account, service, customer });
+                }}
+                onTransferCustomer={(account, service, customer) => {
+                  setTransferTarget({ account, service, customer });
                 }}
                 onOffboardCustomer={(account, service, customer) => {
                   setOffboardTarget({ account, service, customer });
@@ -506,6 +578,9 @@ export const WorkbenchScreen: React.FC = () => {
             onEditCustomer={(account, service, customer) => {
               setCustomerTarget({ account, service, customer });
             }}
+            onTransferCustomer={(account, service, customer) => {
+              setTransferTarget({ account, service, customer });
+            }}
             onOffboardCustomer={(account, service, customer) => {
               setOffboardTarget({ account, service, customer });
             }}
@@ -522,6 +597,9 @@ export const WorkbenchScreen: React.FC = () => {
             }}
             onInspectCustomer={(account, service, customer) => {
               setCustomerTarget({ account, service, customer });
+            }}
+            onInspectPlatformBalance={(platformType, platformAccount) => {
+              setPlatformBalanceTarget({ platformType, platformAccount });
             }}
           />
         )}
@@ -597,15 +675,56 @@ export const WorkbenchScreen: React.FC = () => {
         onRequestDeletePlatformAccount={(target) => {
           setPlatformDeleteTarget(target);
         }}
+        onRequestOffboardAccount={(acc) => {
+          setAccountOffboardTarget(acc);
+        }}
+      />
+
+      <AccountOffboardModal
+        visible={Boolean(accountOffboardTarget)}
+        account={accountOffboardTarget}
+        onClose={() => setAccountOffboardTarget(null)}
+      />
+
+      <AccountRenewModal
+        visible={Boolean(accountRenewTarget)}
+        target={accountRenewTarget}
+        onClose={() => setAccountRenewTarget(null)}
+      />
+
+      <PlatformBalanceModal
+        visible={Boolean(platformBalanceTarget)}
+        target={platformBalanceTarget}
+        onClose={() => setPlatformBalanceTarget(null)}
+        onRequestRenewWithCredit={(acc) => {
+          setAccountRenewTarget({
+            account: acc,
+            preferUsePlatformCredit: true,
+          });
+        }}
+        onRequestCreateAccountWithCredit={(preset) => {
+          setEditingAccount(null);
+          setPresetAccountDraft(preset);
+          setAccountModalOpen(true);
+        }}
       />
 
       <CustomerEditorModal
         visible={Boolean(customerTarget)}
         target={customerTarget}
         onClose={() => setCustomerTarget(null)}
+        onRequestTransfer={({ account, service, customer }) => {
+          setTransferTarget({ account, service, customer });
+        }}
         onRequestOffboard={({ account, service, customer }) => {
           setOffboardTarget({ account, service, customer });
         }}
+      />
+
+      <CustomerTransferModal
+        visible={Boolean(transferTarget)}
+        target={transferTarget}
+        onClose={() => setTransferTarget(null)}
       />
 
       <CustomerOffboardModal

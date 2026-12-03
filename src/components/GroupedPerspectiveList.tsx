@@ -18,7 +18,11 @@ import {
   SERVICE_CATALOG,
   THEME,
 } from '../constants/catalog';
-import { FocusedContextInfo, useWorkbench } from '../state/useWorkbenchStore';
+import {
+  FocusedContextInfo,
+  PlatformCurrencyBalance,
+  useWorkbench,
+} from '../state/useWorkbenchStore';
 import {
   AccountPresetDraft,
   AccountServiceSlot,
@@ -75,6 +79,7 @@ interface PerspectiveGroupBucket {
     platformType: PaymentPlatform;
     platformAccount: string;
     canDelete: boolean;
+    balances: PlatformCurrencyBalance[];
   };
   serviceRefs?: { account: AIAccount; service: AccountServiceSlot }[];
   customers: CustomerItemWithRef[];
@@ -86,10 +91,21 @@ interface GroupedPerspectiveListProps {
   expandedIds: Record<string, boolean>;
   onToggleGroup: (id: string, focusInfo: FocusedContextInfo) => void;
   onEditAccount: (account: AIAccount) => void;
+  onRenewAccountWithCheck: (account: AIAccount) => void;
+  onOffboardAccount: (account: AIAccount) => void;
+  onInspectPlatformBalance: (
+    platformType: PaymentPlatform,
+    platformAccount: string
+  ) => void;
   onCreateAccountWithPreset: (preset: AccountPresetDraft) => void;
   onDeletePlatformAccount: (target: PlatformDeleteTarget) => void;
   onAddCustomer: (account: AIAccount, service: AccountServiceSlot) => void;
   onEditCustomer: (
+    account: AIAccount,
+    service: AccountServiceSlot,
+    customer: CustomerSubscription
+  ) => void;
+  onTransferCustomer: (
     account: AIAccount,
     service: AccountServiceSlot,
     customer: CustomerSubscription
@@ -107,10 +123,14 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
   expandedIds,
   onToggleGroup,
   onEditAccount,
+  onRenewAccountWithCheck,
+  onOffboardAccount,
+  onInspectPlatformBalance,
   onCreateAccountWithPreset,
   onDeletePlatformAccount,
   onAddCustomer,
   onEditCustomer,
+  onTransferCustomer,
   onOffboardCustomer,
 }) => {
   const {
@@ -258,6 +278,14 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
         currencySettings
       );
       const cleanName = entry.platformAccount || '未绑定平台账号';
+      const matchedSummary = entry.platformAccount
+        ? platformSummaries.find(
+            (p) =>
+              p.platformType === entry.platformType &&
+              p.platformAccount.toLowerCase() ===
+                entry.platformAccount.toLowerCase()
+          )
+        : undefined;
 
       return {
         id: `plat_${key}`,
@@ -273,6 +301,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
           platformType: entry.platformType,
           platformAccount: entry.platformAccount,
           canDelete: Boolean(entry.platformAccount),
+          balances: matchedSummary?.balances ?? [],
         },
         customers: sortCustomersByRenewal(custs),
       };
@@ -414,6 +443,43 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                   </View>
 
                   <View style={styles.headerRight}>
+                    {bucket.platformInfo?.platformAccount &&
+                      bucket.platformInfo.balances.some(
+                        (b) => b.available > 0
+                      ) && (
+                        <Pressable
+                          hitSlop={6}
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            triggerSelectionHaptic();
+                            onInspectPlatformBalance(
+                              bucket.platformInfo!.platformType,
+                              bucket.platformInfo!.platformAccount
+                            );
+                          }}
+                          style={styles.headerBalanceChip}
+                        >
+                          <Ionicons
+                            name="wallet-outline"
+                            size={11}
+                            color="#059669"
+                          />
+                          <Text style={styles.headerBalanceText}>
+                            退余{' '}
+                            {bucket.platformInfo.balances
+                              .filter((b) => b.available > 0)
+                              .map((b) =>
+                                formatMoney(
+                                  b.available,
+                                  b.currency,
+                                  currencySettings
+                                )
+                              )
+                              .join('+')}
+                          </Text>
+                        </Pressable>
+                      )}
+
                     {bucket.platformInfo?.canDelete && (
                       <Pressable
                         hitSlop={8}
@@ -490,7 +556,76 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
 
               <AnimatedCollapsible expanded={expanded}>
                 <View style={styles.groupBody}>
-                  {/* 按平台账号视角专属：展示已开途径图标 + 按途径新增 + 删除平台号按钮 */}
+                  {/* 按平台账号视角专属：展示退回余额池 + 已开途径图标 + 按途径新增 + 删除平台号按钮 */}
+                  {bucket.platformInfo?.platformAccount ? (
+                    bucket.platformInfo.balances.length > 0 ? (
+                      <Pressable
+                        onPress={() => {
+                          triggerSelectionHaptic();
+                          onInspectPlatformBalance(
+                            bucket.platformInfo!.platformType,
+                            bucket.platformInfo!.platformAccount
+                          );
+                        }}
+                        style={styles.platBalanceBanner}
+                      >
+                        <View style={styles.platBalanceLeft}>
+                          <View style={styles.platBalanceTitleRow}>
+                            <Ionicons
+                              name="wallet-outline"
+                              size={14}
+                              color="#059669"
+                            />
+                            <Text style={styles.platBalanceTitle}>
+                              退回待用余额：
+                              {bucket.platformInfo.balances
+                                .map((b) =>
+                                  formatMoney(
+                                    b.available,
+                                    b.currency,
+                                    currencySettings
+                                  )
+                                )
+                                .join(' + ')}
+                            </Text>
+                          </View>
+                          <Text numberOfLines={1} style={styles.platBalanceSub}>
+                            历史累计退回{' '}
+                            {bucket.platformInfo.balances
+                              .map((b) =>
+                                formatMoney(
+                                  b.totalRefunded,
+                                  b.currency,
+                                  currencySettings
+                                )
+                              )
+                              .join(' + ')}
+                            {' · 已转充抵扣 '}
+                            {bucket.platformInfo.balances
+                              .map((b) =>
+                                formatMoney(
+                                  b.totalUsed,
+                                  b.currency,
+                                  currencySettings
+                                )
+                              )
+                              .join(' + ')}
+                          </Text>
+                        </View>
+                        <View style={styles.platBalanceActionPill}>
+                          <Text style={styles.platBalanceActionText}>
+                            明细/转充
+                          </Text>
+                          <Ionicons
+                            name="chevron-forward"
+                            size={12}
+                            color="#065F46"
+                          />
+                        </View>
+                      </Pressable>
+                    ) : null
+                  ) : null}
+
                   {bucket.platformInfo && (
                     <View style={styles.channelMatrixBox}>
                       <View style={styles.matrixHeaderRow}>
@@ -533,6 +668,29 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                         </View>
 
                         <View style={styles.platActionBtns}>
+                          {bucket.platformInfo.platformAccount &&
+                            bucket.platformInfo.balances.length === 0 && (
+                              <Pressable
+                                onPress={() => {
+                                  triggerSelectionHaptic();
+                                  onInspectPlatformBalance(
+                                    bucket.platformInfo!.platformType,
+                                    bucket.platformInfo!.platformAccount
+                                  );
+                                }}
+                                style={styles.balancePoolChipBtn}
+                              >
+                                <Ionicons
+                                  name="wallet-outline"
+                                  size={12}
+                                  color="#059669"
+                                />
+                                <Text style={styles.balancePoolChipText}>
+                                  退回余额
+                                </Text>
+                              </Pressable>
+                            )}
+
                           {bucket.platformInfo.canDelete && (
                             <Pressable
                               onPress={() => {
@@ -719,31 +877,59 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                   {accSubParts.join(' · ')}
                                 </Text>
 
-                                {matchedSvc ? (
+                                <View style={styles.rowActionBtns}>
                                   <Pressable
-                                    hitSlop={6}
+                                    hitSlop={5}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      triggerImpactHaptic();
+                                      onRenewAccountWithCheck(acc);
+                                    }}
+                                    style={styles.plusOneBtn}
+                                  >
+                                    <Text style={styles.plusOneText}>+1月</Text>
+                                  </Pressable>
+
+                                  <Pressable
+                                    hitSlop={5}
                                     onPress={(e) => {
                                       e.stopPropagation();
                                       triggerSelectionHaptic();
-                                      onAddCustomer(acc, matchedSvc);
+                                      onOffboardAccount(acc);
                                     }}
-                                    style={styles.miniAddBtn}
+                                    style={styles.accExitMiniBtn}
                                   >
-                                    <Ionicons
-                                      name="person-add-outline"
-                                      size={11.5}
-                                      color={bucket.accentColor}
-                                    />
-                                    <Text
-                                      style={[
-                                        styles.miniAddBtnText,
-                                        { color: bucket.accentColor },
-                                      ]}
-                                    >
-                                      加客
+                                    <Text style={styles.accExitMiniText}>
+                                      退出
                                     </Text>
                                   </Pressable>
-                                ) : null}
+
+                                  {matchedSvc ? (
+                                    <Pressable
+                                      hitSlop={6}
+                                      onPress={(e) => {
+                                        e.stopPropagation();
+                                        triggerSelectionHaptic();
+                                        onAddCustomer(acc, matchedSvc);
+                                      }}
+                                      style={styles.miniAddBtn}
+                                    >
+                                      <Ionicons
+                                        name="person-add-outline"
+                                        size={11.5}
+                                        color={bucket.accentColor}
+                                      />
+                                      <Text
+                                        style={[
+                                          styles.miniAddBtnText,
+                                          { color: bucket.accentColor },
+                                        ]}
+                                      >
+                                        加客
+                                      </Text>
+                                    </Pressable>
+                                  ) : null}
+                                </View>
                               </View>
                             </Pressable>
                           );
@@ -892,6 +1078,23 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                     >
                                       <Text style={styles.plusOneText}>
                                         +1月
+                                      </Text>
+                                    </Pressable>
+                                    <Pressable
+                                      hitSlop={5}
+                                      onPress={(e) => {
+                                        e.stopPropagation();
+                                        triggerSelectionHaptic();
+                                        onTransferCustomer(
+                                          account,
+                                          service,
+                                          customer
+                                        );
+                                      }}
+                                      style={styles.transferMiniBtn}
+                                    >
+                                      <Text style={styles.transferMiniText}>
+                                        平移
                                       </Text>
                                     </Pressable>
                                     <Pressable
@@ -1256,6 +1459,112 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
     color: '#4F46E5',
+  },
+  accExitMiniBtn: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  accExitMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  transferMiniBtn: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  transferMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  headerBalanceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  headerBalanceText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  platBalanceBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  platBalanceLeft: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  platBalanceTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  platBalanceTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  platBalanceSub: {
+    fontSize: 10.5,
+    color: '#047857',
+    fontWeight: '600',
+  },
+  platBalanceActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 8,
+    paddingVertical: 4.5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  platBalanceActionText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  balancePoolChipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 7.5,
+    paddingVertical: 4.5,
+    borderRadius: 8,
+  },
+  balancePoolChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#065F46',
   },
   offboardMiniBtn: {
     backgroundColor: '#F0FDFA',

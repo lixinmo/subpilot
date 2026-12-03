@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +10,8 @@ import {
   View,
 } from 'react-native';
 import {
+  AnimatedCollapsible,
+  RotatingChevron,
   SlidingSegmentedBar,
   triggerSelectionHaptic,
 } from '../components/AnimatedPrimitives';
@@ -23,6 +26,7 @@ import { SwipeableBottomSheet } from '../components/SwipeableBottomSheet';
 import {
   ACCOUNT_CURRENCY_OPTIONS,
   CURRENCY_CATALOG,
+  PLATFORM_CATALOG,
   PRODUCT_CATALOG,
   THEME,
 } from '../constants/catalog';
@@ -35,6 +39,7 @@ import {
   CustomerSubscription,
   LedgerEntry,
   LedgerEntryType,
+  PaymentPlatform,
   ProductFilter,
 } from '../types/models';
 import {
@@ -60,16 +65,22 @@ interface LedgerScreenProps {
     service: AccountServiceSlot,
     customer: CustomerSubscription
   ) => void;
+  onInspectPlatformBalance?: (
+    platformType: PaymentPlatform,
+    platformAccount: string
+  ) => void;
 }
 
 export const LedgerScreen: React.FC<LedgerScreenProps> = ({
   onOpenExchangeRates,
   onInspectAccount,
   onInspectCustomer,
+  onInspectPlatformBalance,
 }) => {
   const {
     accounts,
     ledgerEntries,
+    platformSummaries,
     productFilter,
     setProductFilter,
     currencySettings,
@@ -79,6 +90,7 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
 
   const todayStr = toDateString(new Date());
   const [viewTab, setViewTab] = useState<LedgerViewTab>('all');
+  const [platPoolExpanded, setPlatPoolExpanded] = useState(true);
   const [dateFilterMode, setDateFilterMode] =
     useState<DateFilterMode>('all_time');
   const [selectedMonth, setSelectedMonth] = useState(todayStr.slice(0, 7));
@@ -165,6 +177,12 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
       price: e.amount,
       currency: e.currency,
     }));
+    const creditUsedItems = expenses
+      .filter((e) => (e.platformCreditUsed ?? 0) > 0)
+      .map((e) => ({
+        price: e.platformCreditUsed!,
+        currency: e.currency,
+      }));
 
     const inProgressIncomes = incomes
       .filter((e) => e.serviceStatus === 'in_progress')
@@ -182,6 +200,11 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
       expenseCount: expenses.length,
       incomeText: formatMultiCurrencyTotals(incomeItems, currencySettings),
       expenseText: formatMultiCurrencyTotals(expenseItems, currencySettings),
+      hasCreditUsed: creditUsedItems.length > 0,
+      creditUsedText: formatMultiCurrencyTotals(
+        creditUsedItems,
+        currencySettings
+      ),
       inProgressIncText: formatMultiCurrencyTotals(
         inProgressIncomes,
         currencySettings
@@ -194,6 +217,32 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
       netProfitCNY,
     };
   }, [scopedEntries, currencySettings]);
+
+  const platformsWithRefundPool = useMemo(
+    () => platformSummaries.filter((p) => p.balances.length > 0),
+    [platformSummaries]
+  );
+
+  const poolSummaryStats = useMemo(() => {
+    const availItems = platformsWithRefundPool.flatMap((p) =>
+      p.balances
+        .filter((b) => b.available > 0)
+        .map((b) => ({ price: b.available, currency: b.currency }))
+    );
+    const totalRefundItems = platformsWithRefundPool.flatMap((p) =>
+      p.balances
+        .filter((b) => b.totalRefunded > 0)
+        .map((b) => ({ price: b.totalRefunded, currency: b.currency }))
+    );
+    return {
+      hasAvail: availItems.length > 0,
+      availText: formatMultiCurrencyTotals(availItems, currencySettings),
+      totalRefundText: formatMultiCurrencyTotals(
+        totalRefundItems,
+        currencySettings
+      ),
+    };
+  }, [platformsWithRefundPool, currencySettings]);
 
   const visibleEntries = useMemo(() => {
     if (viewTab === 'income') {
@@ -410,11 +459,115 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                 {totals.expenseText}
               </Text>
               <Text numberOfLines={1} style={styles.incExpFoot}>
-                开号首期 / 顺延+1月成本
+                {totals.hasCreditUsed
+                  ? `实付新充 · 另抵退回余额 ${totals.creditUsedText}`
+                  : '实付新充投入（不含余额抵扣重复计费）'}
               </Text>
             </Pressable>
           </View>
         </View>
+
+        {/* 各平台退回余额统计卡片（清楚展示每个平台退了多少钱、已转充多少、待用多少） */}
+        {platformsWithRefundPool.length > 0 && (
+          <View style={styles.platPoolCard}>
+            <Pressable
+              onPress={() => {
+                triggerSelectionHaptic();
+                setPlatPoolExpanded((prev) => !prev);
+              }}
+              style={styles.platPoolHeader}
+            >
+              <View style={styles.platPoolTitleWrap}>
+                <View style={styles.platPoolIconBox}>
+                  <Ionicons name="wallet-outline" size={14} color="#059669" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.platPoolTitle}>
+                    各平台退回余额池 ({platformsWithRefundPool.length}个平台)
+                  </Text>
+                  <Text numberOfLines={1} style={styles.platPoolSub}>
+                    待抵扣余额 {poolSummaryStats.availText} · 累计共退回{' '}
+                    {poolSummaryStats.totalRefundText}
+                  </Text>
+                </View>
+              </View>
+              <RotatingChevron expanded={platPoolExpanded} />
+            </Pressable>
+
+            <AnimatedCollapsible expanded={platPoolExpanded}>
+              <View style={styles.platPoolRows}>
+                {platformsWithRefundPool.map((plat) => {
+                  const pm = PLATFORM_CATALOG[plat.platformType];
+                  return (
+                    <Pressable
+                      key={plat.key}
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        onInspectPlatformBalance?.(
+                          plat.platformType,
+                          plat.platformAccount
+                        );
+                      }}
+                      style={styles.platPoolRow}
+                    >
+                      <Image
+                        source={pm.logo}
+                        style={styles.platPoolLogo}
+                        resizeMode="contain"
+                      />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text numberOfLines={1} style={styles.platPoolAccName}>
+                          {plat.platformAccount}
+                        </Text>
+                        <Text numberOfLines={1} style={styles.platPoolAccMeta}>
+                          累计已退{' '}
+                          {plat.balances
+                            .map((b) =>
+                              formatMoney(
+                                b.totalRefunded,
+                                b.currency,
+                                currencySettings
+                              )
+                            )
+                            .join(' + ')}{' '}
+                          · 已抵扣{' '}
+                          {plat.balances
+                            .map((b) =>
+                              formatMoney(
+                                b.totalUsed,
+                                b.currency,
+                                currencySettings
+                              )
+                            )
+                            .join(' + ')}
+                        </Text>
+                      </View>
+                      <View style={styles.platPoolRight}>
+                        <Text style={styles.platPoolAvailLabel}>待用余额</Text>
+                        <Text style={styles.platPoolAvailVal}>
+                          {plat.balances
+                            .map((b) =>
+                              formatMoney(
+                                b.available,
+                                b.currency,
+                                currencySettings
+                              )
+                            )
+                            .join(' + ')}
+                        </Text>
+                      </View>
+                      <Ionicons
+                        name="chevron-forward"
+                        size={14}
+                        color="#94A3B8"
+                      />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </AnimatedCollapsible>
+          </View>
+        )}
 
         {/* 存量在车客户与在用账号交互式核对补账入口 */}
         {totalUnbilledCount > 0 && (
@@ -616,6 +769,14 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                       isIncome &&
                       typeof entry.refundAmount === 'number' &&
                       entry.refundAmount > 0;
+                    const hasPlatRefund =
+                      !isIncome &&
+                      typeof entry.platformRefundAmount === 'number' &&
+                      entry.platformRefundAmount > 0;
+                    const hasCreditOffset =
+                      !isIncome &&
+                      typeof entry.platformCreditUsed === 'number' &&
+                      entry.platformCreditUsed > 0;
                     const origAmt = entry.originalAmount ?? entry.amount;
 
                     return (
@@ -635,6 +796,8 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                             styles.entryIconCircle,
                             isIncome
                               ? styles.entryIconInc
+                              : hasCreditOffset && entry.amount === 0
+                              ? styles.entryIconZeroExp
                               : styles.entryIconExp,
                           ]}
                         >
@@ -643,14 +806,20 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                               entry.category === 'account_renew' ||
                               entry.category === 'customer_renew'
                                 ? 'refresh'
-                                : hasInlineRefund
+                                : hasInlineRefund || hasPlatRefund
                                 ? 'exit-outline'
                                 : isIncome
                                 ? 'add'
                                 : 'remove'
                             }
                             size={15}
-                            color={isIncome ? '#059669' : '#E11D48'}
+                            color={
+                              isIncome
+                                ? '#059669'
+                                : hasCreditOffset && entry.amount === 0
+                                ? '#0D9488'
+                                : '#E11D48'
+                            }
                           />
                         </View>
 
@@ -663,6 +832,12 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                               <View style={styles.statusInProgressPill}>
                                 <Text style={styles.statusInProgressText}>
                                   {isIncome ? '服务中' : '使用中'}
+                                </Text>
+                              </View>
+                            ) : hasPlatRefund ? (
+                              <View style={styles.statusPlatRefundPill}>
+                                <Text style={styles.statusPlatRefundText}>
+                                  已退回平台
                                 </Text>
                               </View>
                             ) : entry.serviceStatus === 'early_ended' ||
@@ -712,6 +887,65 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                               </View>
                             </View>
                           )}
+
+                          {hasCreditOffset && (
+                            <View style={styles.inlineRefundRow}>
+                              <Text style={styles.inlineOrigText}>
+                                总价{' '}
+                                {formatMoney(
+                                  origAmt,
+                                  entry.currency,
+                                  currencySettings
+                                )}
+                              </Text>
+                              <View style={styles.inlineCreditUsedBadge}>
+                                <Text style={styles.inlineCreditUsedText}>
+                                  退回余额{' '}
+                                  {formatMoney(
+                                    entry.platformCreditUsed!,
+                                    entry.currency,
+                                    currencySettings
+                                  )}
+                                </Text>
+                              </View>
+                              <View style={styles.inlineNewRechargeBadge}>
+                                <Text style={styles.inlineNewRechargeText}>
+                                  新充{' '}
+                                  {formatMoney(
+                                    entry.amount,
+                                    entry.currency,
+                                    currencySettings
+                                  )}
+                                </Text>
+                              </View>
+                            </View>
+                          )}
+
+                          {hasPlatRefund && (
+                            <View style={styles.inlineRefundRow}>
+                              <Text style={styles.inlineOrigText}>
+                                账面{' '}
+                                {formatMoney(
+                                  origAmt,
+                                  entry.currency,
+                                  currencySettings
+                                )}
+                              </Text>
+                              <View style={styles.inlinePlatRefundBadge}>
+                                <Text style={styles.inlinePlatRefundText}>
+                                  退回平台 +
+                                  {formatMoney(
+                                    entry.platformRefundAmount!,
+                                    entry.currency,
+                                    currencySettings
+                                  )}
+                                  {entry.platformRefundDate
+                                    ? ` (${entry.platformRefundDate.slice(5)})`
+                                    : ''}
+                                </Text>
+                              </View>
+                            </View>
+                          )}
                         </View>
 
                         <View style={styles.entryRightInline}>
@@ -727,10 +961,20 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                                 styles.entryAmount,
                                 isIncome
                                   ? { color: '#059669' }
+                                  : hasCreditOffset && entry.amount === 0
+                                  ? { color: '#0D9488' }
                                   : { color: '#E11D48' },
                               ]}
                             >
-                              {hasInlineRefund ? '实收 +' : isIncome ? '+' : '-'}
+                              {hasInlineRefund
+                                ? '实收 +'
+                                : hasCreditOffset
+                                ? '新充 -'
+                                : hasPlatRefund
+                                ? '实投 -'
+                                : isIncome
+                                ? '+'
+                                : '-'}
                               {formatMoney(
                                 entry.amount,
                                 entry.currency,
@@ -761,6 +1005,7 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
         onClose={() => setDetailEntry(null)}
         onInspectAccount={onInspectAccount}
         onInspectCustomer={onInspectCustomer}
+        onInspectPlatformBalance={onInspectPlatformBalance}
       />
 
       {/* 交互式存量核对补账弹窗 */}
@@ -1204,6 +1449,141 @@ const styles = StyleSheet.create({
   },
   entryIconExp: {
     backgroundColor: '#FFF1F2',
+  },
+  entryIconZeroExp: {
+    backgroundColor: '#F0FDFA',
+  },
+  platPoolCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    overflow: 'hidden',
+  },
+  platPoolHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    backgroundColor: '#ECFDF5',
+  },
+  platPoolTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    flex: 1,
+    minWidth: 0,
+  },
+  platPoolIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  platPoolTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  platPoolSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#047857',
+    marginTop: 1,
+  },
+  platPoolRows: {
+    paddingVertical: 4,
+  },
+  platPoolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 13,
+    paddingVertical: 9.5,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#E2E8F0',
+  },
+  platPoolLogo: {
+    width: 20,
+    height: 20,
+    borderRadius: 5,
+  },
+  platPoolAccName: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: THEME.textPrimary,
+  },
+  platPoolAccMeta: {
+    fontSize: 10.5,
+    color: THEME.textSecondary,
+    marginTop: 1,
+  },
+  platPoolRight: {
+    alignItems: 'flex-end',
+  },
+  platPoolAvailLabel: {
+    fontSize: 9.5,
+    color: THEME.textMuted,
+    fontWeight: '600',
+  },
+  platPoolAvailVal: {
+    fontSize: 13,
+    fontWeight: '900',
+    color: '#059669',
+  },
+  statusPlatRefundPill: {
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  statusPlatRefundText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#059669',
+  },
+  inlineCreditUsedBadge: {
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  inlineCreditUsedText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#059669',
+  },
+  inlineNewRechargeBadge: {
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  inlineNewRechargeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#BE123C',
+  },
+  inlinePlatRefundBadge: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  inlinePlatRefundText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#B45309',
   },
   entryTextCol: {
     flex: 1,
