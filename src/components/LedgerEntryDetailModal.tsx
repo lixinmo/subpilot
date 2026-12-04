@@ -125,6 +125,7 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
     const platformType = liveAccount?.platformType ?? entry.platformType;
     const platformAccount =
       liveAccount?.platformAccount ?? entry.platformAccount;
+    const paymentCard = liveAccount?.paymentCard ?? entry.paymentCard;
     const subscriptionChannel =
       liveAccount?.subscriptionChannel ?? entry.subscriptionChannel;
     const serviceType =
@@ -180,6 +181,7 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
       tier,
       platformType,
       platformAccount,
+      paymentCard,
       subscriptionChannel,
       serviceType,
       custIdentity,
@@ -528,6 +530,23 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
                   </Text>
                 </View>
               )}
+
+              {resolvedContext.platformType === 'google_play' &&
+                resolvedContext.paymentCard && (
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>充值信用卡</Text>
+                    <View style={styles.inlineBadgeGroup}>
+                      <Ionicons
+                        name="card-outline"
+                        size={13.5}
+                        color="#047857"
+                      />
+                      <Text selectable style={styles.detailVal}>
+                        {resolvedContext.paymentCard}
+                      </Text>
+                    </View>
+                  </View>
+                )}
 
               <View style={styles.detailRow}>
                 <Text style={styles.detailKey}>账号当前状态</Text>

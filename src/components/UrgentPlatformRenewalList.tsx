@@ -389,6 +389,11 @@ export const UrgentPlatformRenewalList: React.FC<
                     <Text numberOfLines={1} style={styles.deductionSubMeta}>
                       最早 {bucket.nearestAccount.renewalDate} · 关联{' '}
                       {bucket.accounts.length} 号 · 周期共 {cycleTotalText}
+                      {bucket.platformType === 'google_play' &&
+                      matchedPlatSummary &&
+                      matchedPlatSummary.paymentCards.length > 0
+                        ? ` · 💳${matchedPlatSummary.paymentCards.join('/')}`
+                        : ''}
                     </Text>
                     {availBalances.length > 0 && bucket.platformAccount ? (
                       <Pressable
@@ -561,6 +566,10 @@ export const UrgentPlatformRenewalList: React.FC<
                               >
                                 续费 {acc.renewalDate}
                               </Text>
+                              {acc.platformType === 'google_play' &&
+                              acc.paymentCard
+                                ? ` · 💳${acc.paymentCard}`
+                                : ''}
                               {acc.alias ? ` · ${acc.accountEmail}` : ''} · 在车{' '}
                               {custCount} 客
                             </Text>

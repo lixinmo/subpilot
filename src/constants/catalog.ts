@@ -172,10 +172,14 @@ export function normalizeProductTier(
 
 /**
  * 特定渠道与套餐组合下的悬浮默认金额（不填写直接保存时生效，点击输入框无旧值无需删除即可重写）
- * a. AppStore + 土耳其(TRY) + Gemini + Ultra 20x -> 2949.99 TRY
- * b. AppStore + 土耳其(TRY) + ChatGPT + Plus -> 499.99 TRY
- * c. Google Play + 玻利维亚(BOB) + ChatGPT + Pro 10x -> 690 BOB
- * d. Google Play + 玻利维亚(BOB) + ChatGPT + Pro 20x -> 1379.99 BOB
+ * a. 土区(TRY, AppStore / Google Play)：
+ *    - Gemini: Pro -> 719.99 TRY, Ultra 5x -> 4749.99 TRY, Ultra 20x -> 8999.99 TRY
+ *    - ChatGPT: Plus -> 499.99 TRY
+ * b. 日区(JPY, AppStore / Google Play)：
+ *    - Gemini: Pro -> 2900 JPY, Ultra 5x -> 14500 JPY, Ultra 20x -> 32000 JPY
+ *    - ChatGPT: Plus -> 3000 JPY, Pro 10x -> 15000 JPY, Pro 20x -> 30000 JPY
+ * c. 玻区(BOB, Google Play)：
+ *    - ChatGPT: Pro 10x -> 690 BOB, Pro 20x -> 1379.99 BOB
  */
 export function getFloatingDefaultAccountPrice(params: {
   platformType: PaymentPlatform;
@@ -184,12 +188,26 @@ export function getFloatingDefaultAccountPrice(params: {
   tier: string;
 }): number | undefined {
   const normTier = params.tier.trim().toLowerCase().replace(/\s+/g, '');
-  if (params.platformType === 'apple_id' && params.currency === 'TRY') {
-    if (params.product === 'gemini' && normTier === 'ultra20x') {
-      return 2949.99;
+  if (params.currency === 'TRY') {
+    if (params.product === 'gemini') {
+      if (normTier === 'pro') return 719.99;
+      if (normTier === 'ultra5x') return 4749.99;
+      if (normTier === 'ultra20x') return 8999.99;
     }
     if (params.product === 'chatgpt' && normTier === 'plus') {
       return 499.99;
+    }
+  }
+  if (params.currency === 'JPY') {
+    if (params.product === 'gemini') {
+      if (normTier === 'pro') return 2900;
+      if (normTier === 'ultra5x') return 14500;
+      if (normTier === 'ultra20x') return 32000;
+    }
+    if (params.product === 'chatgpt') {
+      if (normTier === 'plus') return 3000;
+      if (normTier === 'pro10x') return 15000;
+      if (normTier === 'pro20x') return 30000;
     }
   }
   if (params.platformType === 'google_play' && params.currency === 'BOB') {
@@ -432,7 +450,7 @@ export const CURRENCY_CATALOG: Record<CurrencyCode, CurrencyMeta> = {
     flag: '🇹🇷',
     name: '土耳其币',
     label: '₺ 土耳其币 (TRY)',
-    // 含土区礼品卡溢价与外币购汇损耗：2949.99 TRY ≈ $60.5 ≈ ¥410.0
+    // 含土区礼品卡溢价与外币购汇损耗：8999.99 TRY ≈ ¥1251
     defaultRateToCNY: 0.139,
   },
   BOB: {
@@ -443,6 +461,15 @@ export const CURRENCY_CATALOG: Record<CurrencyCode, CurrencyMeta> = {
     label: 'Bs. 玻利维亚币 (BOB)',
     // 按卡组织实际市场汇率结算(含外币刷卡点差)：690 BOB ≈ ¥395（不到400），1379.99 BOB ≈ ¥791
     defaultRateToCNY: 0.573,
+  },
+  JPY: {
+    code: 'JPY',
+    symbol: 'JP¥',
+    flag: '🇯🇵',
+    name: '日元',
+    label: 'JP¥ 日元 (JPY)',
+    // 含外币卡刷卡点差/日区礼品卡损耗：32000 JPY ≈ ¥1344，3000 JPY ≈ ¥126
+    defaultRateToCNY: 0.042,
   },
   HKD: {
     code: 'HKD',
@@ -457,6 +484,7 @@ export const CURRENCY_CATALOG: Record<CurrencyCode, CurrencyMeta> = {
 export const ACCOUNT_CURRENCY_OPTIONS: CurrencyCode[] = [
   'TRY',
   'BOB',
+  'JPY',
   'USD',
   'CNY',
   'HKD',
@@ -466,6 +494,7 @@ export const CUSTOMER_CURRENCY_OPTIONS: CurrencyCode[] = [
   'CNY',
   'USD',
   'HKD',
+  'JPY',
   'TRY',
   'BOB',
 ];
@@ -475,6 +504,7 @@ export const DEFAULT_RATES_TO_CNY: Record<CurrencyCode, number> = {
   USD: CURRENCY_CATALOG.USD.defaultRateToCNY,
   TRY: CURRENCY_CATALOG.TRY.defaultRateToCNY,
   BOB: CURRENCY_CATALOG.BOB.defaultRateToCNY,
+  JPY: CURRENCY_CATALOG.JPY.defaultRateToCNY,
   HKD: CURRENCY_CATALOG.HKD.defaultRateToCNY,
 };
 

@@ -106,6 +106,10 @@ export function sanitizeAccounts(rawList: AIAccount[]): AIAccount[] {
       ...acc,
       product,
       platformAccount: (acc.platformAccount ?? '').trim(),
+      paymentCard:
+        acc.platformType === 'google_play'
+          ? acc.paymentCard?.trim() || undefined
+          : undefined,
       subscriptionChannel: normalizeSubscriptionChannel(
         acc.subscriptionChannel,
         product
@@ -364,19 +368,26 @@ export const storageRepository = {
         (parsed.rateSchemaVersion ?? 1) < CURRENT_RATE_SCHEMA_VERSION &&
         !isManualCustom;
 
+      const mergedRates: Record<string, number> = needsV2RateUpgrade
+        ? { ...DEFAULT_RATES_TO_CNY }
+        : {
+            ...DEFAULT_RATES_TO_CNY,
+            ...(parsed.ratesToCNY ?? {}),
+            CNY: 1,
+          };
+      for (const [k, defVal] of Object.entries(DEFAULT_RATES_TO_CNY)) {
+        if (!Number.isFinite(mergedRates[k]) || mergedRates[k] <= 0) {
+          mergedRates[k] = defVal;
+        }
+      }
+
       const upgraded: CurrencySettings = {
         displayInCNY: Boolean(parsed.displayInCNY),
         usePracticalChannelRate:
           parsed.usePracticalChannelRate !== undefined
             ? Boolean(parsed.usePracticalChannelRate)
             : true,
-        ratesToCNY: needsV2RateUpgrade
-          ? { ...DEFAULT_RATES_TO_CNY }
-          : {
-              ...DEFAULT_RATES_TO_CNY,
-              ...(parsed.ratesToCNY ?? {}),
-              CNY: 1,
-            },
+        ratesToCNY: mergedRates as CurrencySettings['ratesToCNY'],
         lastUpdatedAt: needsV2RateUpgrade ? undefined : parsed.lastUpdatedAt,
         rateSource: needsV2RateUpgrade
           ? '实付渠道参考汇率（含土区礼品卡损耗 / 玻区卡组织官方汇率）'

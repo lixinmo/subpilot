@@ -534,6 +534,9 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
                       </View>
                       <Text numberOfLines={1} style={styles.recSub}>
                         {bind.exitDate}退出 · {chMeta.label}
+                        {bind.platformType === 'google_play' && bind.paymentCard
+                          ? ` · 💳${bind.paymentCard}`
+                          : ''}
                         {bind.accountAlias ? ` · ${bind.accountEmail}` : ''}
                       </Text>
                     </View>
@@ -559,6 +562,7 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
                                     tier: bind.tier,
                                     price: bind.price,
                                     currency: bind.currency,
+                                    paymentCard: bind.paymentCard,
                                     reopenBindingId: bind.id,
                                     preferUsePlatformCredit: hasAvailable,
                                   });

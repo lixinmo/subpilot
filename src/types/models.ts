@@ -30,9 +30,9 @@ export type CarSize = 1 | 2 | 3 | 4 | 5;
 export type FlowAccessMode = 'login' | 'family_invite';
 
 /**
- * 支持币种：人民币、美元、土耳其里拉、玻利维亚诺、港币
+ * 支持币种：人民币、美元、土耳其里拉、玻利维亚诺、日元、港币
  */
-export type CurrencyCode = 'CNY' | 'USD' | 'TRY' | 'BOB' | 'HKD';
+export type CurrencyCode = 'CNY' | 'USD' | 'TRY' | 'BOB' | 'JPY' | 'HKD';
 
 /**
  * 汇率与显示模式配置
@@ -143,6 +143,8 @@ export interface AIAccount {
   platformType: PaymentPlatform;
   /** 对应的平台账号（如 AppStore 账号 / Google Play 账号） */
   platformAccount: string;
+  /** Google Play 渠道专属：记录由哪张信用卡充值扣款（选填） */
+  paymentCard?: string;
   /** 订阅途径：Gemini支持 8 大官方途径；ChatGPT 为 ChatGPT */
   subscriptionChannel: SubscriptionChannel;
   /** 产品类别（Gemini: Pro / Ultra 5x / Ultra 20x；ChatGPT: Plus / Pro 10x / Pro 20x） */
@@ -151,7 +153,7 @@ export interface AIAccount {
   renewalDate: string;
   /** 账号订阅成本价格 */
   price: number;
-  /** 账号充值币种（如 USD $ / TRY ₺ / BOB Bs. / CNY ¥ / HKD HK$） */
+  /** 账号充值币种（如 USD $ / TRY ₺ / BOB Bs. / JPY JP¥ / CNY ¥ / HKD HK$） */
   currency: CurrencyCode;
   /** 账号包含的服务列表 */
   services: AccountServiceSlot[];
@@ -187,6 +189,7 @@ export interface AccountPresetDraft {
   tier?: string;
   price?: number;
   currency?: CurrencyCode;
+  paymentCard?: string;
   reopenBindingId?: string;
 }
 
@@ -285,6 +288,7 @@ export interface LedgerEntry {
   tier?: string;
   platformType?: PaymentPlatform;
   platformAccount?: string;
+  paymentCard?: string;
   subscriptionChannel?: SubscriptionChannel;
   serviceType?: ServiceType;
   customerId?: string;
@@ -390,6 +394,7 @@ export interface PlatformChannelBindingRecord {
   exitMode: 'normal' | 'early';
   platformType: PaymentPlatform;
   platformAccount: string;
+  paymentCard?: string;
   product: AIProductId;
   accountEmail: string;
   accountAlias?: string;

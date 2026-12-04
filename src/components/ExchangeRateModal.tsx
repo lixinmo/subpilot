@@ -29,7 +29,13 @@ interface ExchangeRateModalProps {
   onClose: () => void;
 }
 
-const EDITABLE_FOREIGN_CODES: CurrencyCode[] = ['USD', 'TRY', 'BOB', 'HKD'];
+const EDITABLE_FOREIGN_CODES: CurrencyCode[] = [
+  'USD',
+  'TRY',
+  'BOB',
+  'JPY',
+  'HKD',
+];
 
 function formatSyncTime(iso?: string): string {
   if (!iso) return '当前使用跨区实付基准汇率';
@@ -59,6 +65,7 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
     USD: String(DEFAULT_RATES_TO_CNY.USD),
     TRY: String(DEFAULT_RATES_TO_CNY.TRY),
     BOB: String(DEFAULT_RATES_TO_CNY.BOB),
+    JPY: String(DEFAULT_RATES_TO_CNY.JPY),
     HKD: String(DEFAULT_RATES_TO_CNY.HKD),
   });
   const [statusFeedback, setStatusFeedback] = useState<{
@@ -75,6 +82,7 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
       USD: String(currencySettings.ratesToCNY.USD ?? DEFAULT_RATES_TO_CNY.USD),
       TRY: String(currencySettings.ratesToCNY.TRY ?? DEFAULT_RATES_TO_CNY.TRY),
       BOB: String(currencySettings.ratesToCNY.BOB ?? DEFAULT_RATES_TO_CNY.BOB),
+      JPY: String(currencySettings.ratesToCNY.JPY ?? DEFAULT_RATES_TO_CNY.JPY),
       HKD: String(currencySettings.ratesToCNY.HKD ?? DEFAULT_RATES_TO_CNY.HKD),
     });
   }, [
@@ -93,6 +101,7 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
         USD: String(updated.ratesToCNY.USD),
         TRY: String(updated.ratesToCNY.TRY),
         BOB: String(updated.ratesToCNY.BOB),
+        JPY: String(updated.ratesToCNY.JPY),
         HKD: String(updated.ratesToCNY.HKD),
       });
       setStatusFeedback({
@@ -123,6 +132,10 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
         Number(draftRates.BOB) > 0
           ? Number(draftRates.BOB)
           : DEFAULT_RATES_TO_CNY.BOB,
+      JPY:
+        Number(draftRates.JPY) > 0
+          ? Number(draftRates.JPY)
+          : DEFAULT_RATES_TO_CNY.JPY,
       HKD:
         Number(draftRates.HKD) > 0
           ? Number(draftRates.HKD)
@@ -137,6 +150,7 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
 
   const tryRateNum = Number(draftRates.TRY) || DEFAULT_RATES_TO_CNY.TRY;
   const bobRateNum = Number(draftRates.BOB) || DEFAULT_RATES_TO_CNY.BOB;
+  const jpyRateNum = Number(draftRates.JPY) || DEFAULT_RATES_TO_CNY.JPY;
 
   return (
     <SwipeableBottomSheet
@@ -172,7 +186,7 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
               当前显示：
               {currencySettings.displayInCNY
                 ? '统一折合人民币 (≈¥)'
-                : '按原始充值币种 (₺ / Bs. / $ / ¥)'}
+                : '按原始充值币种 (₺ / Bs. / JP¥ / $ / ¥)'}
             </Text>
             <Text style={styles.modeDesc}>
               点此切换，或在主界面直接点任意价格即可秒切
@@ -192,7 +206,7 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
                 按跨区实付成本修正（推荐开启）
               </Text>
               <Text style={styles.practicalDesc}>
-                开启后在实时市场汇率基础上自动计入土区买礼品卡溢价(+5.5%)与外币卡刷卡购汇点差(+1.2%~1.4%)，贴合真实入账成本
+                开启后在实时市场汇率基础上自动计入土区买礼品卡溢价(+5.5%)与外币卡刷卡购汇点差(+1.2%~1.5%)，贴合真实入账成本
               </Text>
             </View>
             <Switch
@@ -207,12 +221,12 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
           <View style={styles.previewRow}>
             <View style={styles.previewChip}>
               <Text style={styles.previewChipText}>
-                ₺2949.99 ≈ ¥{cleanNumber(2949.99 * tryRateNum, 1)}
+                ₺8999.99 ≈ ¥{cleanNumber(8999.99 * tryRateNum, 1)}
               </Text>
             </View>
             <View style={styles.previewChip}>
               <Text style={styles.previewChipText}>
-                Bs.690 ≈ ¥{cleanNumber(690 * bobRateNum, 1)}
+                JP¥32000 ≈ ¥{cleanNumber(32000 * jpyRateNum, 1)}
               </Text>
             </View>
             <View style={styles.previewChip}>
@@ -310,6 +324,7 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
                   USD: String(DEFAULT_RATES_TO_CNY.USD),
                   TRY: String(DEFAULT_RATES_TO_CNY.TRY),
                   BOB: String(DEFAULT_RATES_TO_CNY.BOB),
+                  JPY: String(DEFAULT_RATES_TO_CNY.JPY),
                   HKD: String(DEFAULT_RATES_TO_CNY.HKD),
                 });
               }}

@@ -81,6 +81,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     platformChannelBindings,
     setPlatformChannelBindingStatus,
     platformSummaries,
+    savedPaymentCards,
     currencySettings,
   } = useWorkbench();
 
@@ -92,6 +93,8 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   const [platformAccountMode, setPlatformAccountMode] = useState<
     'existing' | 'new'
   >('existing');
+  const [paymentCard, setPaymentCard] = useState('');
+  const [cardManuallyEdited, setCardManuallyEdited] = useState(false);
   const [channel, setChannel] = useState<SubscriptionChannel>('Google One');
   const [tier, setTier] = useState('Pro');
   const [isCustomTier, setIsCustomTier] = useState(false);
@@ -118,6 +121,43 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   const [inlinePlatDeleteConfirm, setInlinePlatDeleteConfirm] =
     useState<PlatformDeleteTarget | null>(null);
 
+  const inferPlatformDefaults = (
+    pType: PaymentPlatform,
+    pAccount: string
+  ): { inferredCurrency?: CurrencyCode; inferredCard: string } => {
+    const clean = pAccount.trim().toLowerCase();
+    if (!clean) {
+      return { inferredCard: '' };
+    }
+    const matchedAcc = accounts.find(
+      (a) =>
+        a.platformType === pType &&
+        a.platformAccount.trim().toLowerCase() === clean
+    );
+    const matchedBind = platformChannelBindings.find(
+      (b) =>
+        b.platformType === pType &&
+        b.platformAccount.trim().toLowerCase() === clean
+    );
+    const matchedSummary = platformSummaries.find(
+      (s) =>
+        s.platformType === pType &&
+        s.platformAccount.trim().toLowerCase() === clean
+    );
+    const inferredCurrency =
+      matchedAcc?.currency ??
+      matchedBind?.currency ??
+      matchedSummary?.balances[0]?.currency;
+    const inferredCard =
+      pType === 'google_play'
+        ? matchedAcc?.paymentCard ??
+          matchedBind?.paymentCard ??
+          matchedSummary?.paymentCards[0] ??
+          ''
+        : '';
+    return { inferredCurrency, inferredCard };
+  };
+
   useEffect(() => {
     if (!visible) return;
     setErrorMsg('');
@@ -136,6 +176,12 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setPlatformAccountMode(
         editingAccount.platformAccount.trim() ? 'existing' : 'new'
       );
+      setPaymentCard(
+        editingAccount.platformType === 'google_play'
+          ? editingAccount.paymentCard ?? ''
+          : ''
+      );
+      setCardManuallyEdited(true);
       setChannel(
         normalizeSubscriptionChannel(
           editingAccount.subscriptionChannel,
@@ -175,8 +221,13 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setCustomCreditText('');
       setReopenBindingId(undefined);
     } else if (presetDraft) {
+      const platDefs = inferPlatformDefaults(
+        presetDraft.platformType,
+        presetDraft.platformAccount
+      );
       const resolvedCurr: CurrencyCode =
         presetDraft.currency ??
+        platDefs.inferredCurrency ??
         (presetDraft.platformType === 'google_play' ? 'BOB' : 'TRY');
       const defaultTier =
         presetDraft.product === 'gemini' ? 'Ultra 20x' : 'Plus';
@@ -218,6 +269,12 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setPlatformAccountMode(
         presetDraft.platformAccount.trim() ? 'existing' : 'new'
       );
+      setPaymentCard(
+        presetDraft.platformType === 'google_play'
+          ? presetDraft.paymentCard ?? platDefs.inferredCard
+          : ''
+      );
+      setCardManuallyEdited(Boolean(presetDraft.paymentCard));
       setChannel(presetDraft.subscriptionChannel);
       setTier(resolvedTier);
       setIsCustomTier(!presets.includes(resolvedTier));
@@ -238,14 +295,20 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         productFilter === 'chatgpt' ? 'chatgpt' : 'gemini';
       const defaultPlat = platformSummaries[0];
       const initPlatType = defaultPlat?.platformType ?? 'apple_id';
+      const platDefs = defaultPlat
+        ? inferPlatformDefaults(defaultPlat.platformType, defaultPlat.platformAccount)
+        : { inferredCard: '' };
       const initCurrency: CurrencyCode =
-        initPlatType === 'google_play' ? 'BOB' : 'TRY';
+        platDefs.inferredCurrency ??
+        (initPlatType === 'google_play' ? 'BOB' : 'TRY');
       setProduct(initProd);
       setAccountEmail('');
       setAlias('');
       setPlatformType(initPlatType);
       setPlatformAccount(defaultPlat?.platformAccount ?? '');
       setPlatformAccountMode(defaultPlat ? 'existing' : 'new');
+      setPaymentCard(platDefs.inferredCard);
+      setCardManuallyEdited(false);
       setChannel(initProd === 'chatgpt' ? 'ChatGPT' : 'Google One');
       setTier(
         initProd === 'gemini'
@@ -358,6 +421,13 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     setPlatformType(b.platformType);
     setPlatformAccount(b.platformAccount);
     setPlatformAccountMode('existing');
+    const platDefs = inferPlatformDefaults(b.platformType, b.platformAccount);
+    setPaymentCard(
+      b.platformType === 'google_play'
+        ? b.paymentCard ?? platDefs.inferredCard
+        : ''
+    );
+    setCardManuallyEdited(Boolean(b.paymentCard));
     setChannel(b.subscriptionChannel);
     setCurrency(b.currency);
     setCurrencyManuallySet(true);
@@ -424,9 +494,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
 
   const handleChangePlatformType = (nextPlat: PaymentPlatform) => {
     setPlatformType(nextPlat);
-    if (!currencyManuallySet && !editingAccount) {
-      setCurrency(nextPlat === 'google_play' ? 'BOB' : 'TRY');
-    }
+    let nextPlatAccount = platformAccount;
     if (platformAccountMode === 'existing') {
       const cleanCurr = platformAccount.trim().toLowerCase();
       const sameEmailOnNext = platformSummaries.find(
@@ -435,22 +503,34 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
           p.platformAccount.toLowerCase() === cleanCurr
       );
       if (sameEmailOnNext) {
-        setPlatformAccount(sameEmailOnNext.platformAccount);
-        setPlatformAccountMode('existing');
-        return;
-      }
-      const firstOnNext = platformSummaries.find(
-        (p) => p.platformType === nextPlat
-      );
-      if (firstOnNext && !editingAccount) {
-        setPlatformAccount(firstOnNext.platformAccount);
+        nextPlatAccount = sameEmailOnNext.platformAccount;
+        setPlatformAccount(nextPlatAccount);
         setPlatformAccountMode('existing');
       } else {
-        setPlatformAccountMode('new');
-        if (!editingAccount) {
-          setPlatformAccount('');
+        const firstOnNext = platformSummaries.find(
+          (p) => p.platformType === nextPlat
+        );
+        if (firstOnNext && !editingAccount) {
+          nextPlatAccount = firstOnNext.platformAccount;
+          setPlatformAccount(nextPlatAccount);
+          setPlatformAccountMode('existing');
+        } else {
+          setPlatformAccountMode('new');
+          if (!editingAccount) {
+            nextPlatAccount = '';
+            setPlatformAccount('');
+          }
         }
       }
+    }
+    const defs = inferPlatformDefaults(nextPlat, nextPlatAccount);
+    if (!currencyManuallySet && !editingAccount) {
+      setCurrency(
+        defs.inferredCurrency ?? (nextPlat === 'google_play' ? 'BOB' : 'TRY')
+      );
+    }
+    if (!cardManuallyEdited && !editingAccount) {
+      setPaymentCard(nextPlat === 'google_play' ? defs.inferredCard : '');
     }
   };
 
@@ -509,10 +589,14 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         .filter((b) => b.available > 0)
         .map((b) => formatMoney(b.available, b.currency))
         .join('+');
+      const cardText =
+        item.platformType === 'google_play' && item.paymentCards.length > 0
+          ? ` · 💳${item.paymentCards.join('/')}`
+          : '';
       return {
         value: item.key,
         label: item.platformAccount,
-        subtitle: `${pm.label} · 已关联 ${item.accountCount} 个订阅${
+        subtitle: `${pm.label} · 已关联 ${item.accountCount} 个订阅${cardText}${
           availBalText ? ` · 退回余额 ${availBalText}` : ''
         }`,
         logo: pm.logo,
@@ -812,6 +896,10 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         alias: alias.trim() || undefined,
         platformType,
         platformAccount: platformAccount.trim(),
+        paymentCard:
+          platformType === 'google_play'
+            ? paymentCard.trim() || undefined
+            : undefined,
         subscriptionChannel: channel,
         tier: tier.trim(),
         renewalDate: renewalDate.trim(),
@@ -1106,6 +1194,9 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
                 if (selectedKey === NEW_PLATFORM_ACCOUNT_KEY) {
                   setPlatformAccountMode('new');
                   setPlatformAccount('');
+                  if (!cardManuallyEdited && !editingAccount) {
+                    setPaymentCard('');
+                  }
                   return;
                 }
                 const found = platformSummaries.find(
@@ -1115,9 +1206,21 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
                   setPlatformAccountMode('existing');
                   setPlatformType(found.platformType);
                   setPlatformAccount(found.platformAccount);
+                  const defs = inferPlatformDefaults(
+                    found.platformType,
+                    found.platformAccount
+                  );
                   if (!currencyManuallySet && !editingAccount) {
                     setCurrency(
-                      found.platformType === 'google_play' ? 'BOB' : 'TRY'
+                      defs.inferredCurrency ??
+                        (found.platformType === 'google_play' ? 'BOB' : 'TRY')
+                    );
+                  }
+                  if (!cardManuallyEdited && !editingAccount) {
+                    setPaymentCard(
+                      found.platformType === 'google_play'
+                        ? defs.inferredCard
+                        : ''
                     );
                   }
                 }
@@ -1238,6 +1341,86 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
                 </View>
               )}
           </View>
+
+          {/* 3.5 Google Play 专属：记录由哪张信用卡充值扣款 */}
+          {platformType === 'google_play' && (
+            <View style={styles.fieldGroup}>
+              <View style={styles.priceLabelRow}>
+                <Text style={styles.label}>充值信用卡 (Google Play 渠道)</Text>
+                <Text style={styles.cardOptionalHint}>
+                  记录该账号由哪张卡扣款
+                </Text>
+              </View>
+
+              <View style={styles.cardInputWrap}>
+                <Ionicons name="card-outline" size={16} color="#047857" />
+                <TextInput
+                  value={paymentCard}
+                  onChangeText={(txt) => {
+                    setCardManuallyEdited(true);
+                    setPaymentCard(txt);
+                  }}
+                  placeholder="如 招行Visa 8848 / 工行万事达 1234"
+                  placeholderTextColor={THEME.textMuted}
+                  style={styles.cardTextInput}
+                />
+                {paymentCard.trim() !== '' && (
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setCardManuallyEdited(true);
+                      setPaymentCard('');
+                    }}
+                  >
+                    <Ionicons
+                      name="close-circle"
+                      size={16}
+                      color={THEME.textMuted}
+                    />
+                  </Pressable>
+                )}
+              </View>
+
+              {savedPaymentCards.length > 0 && (
+                <View style={styles.savedCardChipsWrap}>
+                  {savedPaymentCards.map((cName) => {
+                    const active =
+                      paymentCard.trim().toLowerCase() === cName.toLowerCase();
+                    return (
+                      <Pressable
+                        key={cName}
+                        onPress={() => {
+                          triggerSelectionHaptic();
+                          setCardManuallyEdited(true);
+                          setPaymentCard(cName);
+                        }}
+                        style={[
+                          styles.savedCardChip,
+                          active && styles.savedCardChipActive,
+                        ]}
+                      >
+                        <Ionicons
+                          name={active ? 'checkmark-circle' : 'card-outline'}
+                          size={11.5}
+                          color={active ? '#047857' : THEME.textSecondary}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.savedCardChipText,
+                            active && styles.savedCardChipTextActive,
+                          ]}
+                        >
+                          {cName}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          )}
 
           {/* 4. 订阅途径 */}
           <View style={styles.fieldGroup}>
@@ -1848,6 +2031,60 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#0369A1',
     lineHeight: 15.5,
+  },
+  cardOptionalHint: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: THEME.textMuted,
+  },
+  cardInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 11,
+    paddingHorizontal: 11,
+    minHeight: 42,
+  },
+  cardTextInput: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: THEME.textPrimary,
+    paddingVertical: 8,
+  },
+  savedCardChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 2,
+  },
+  savedCardChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    maxWidth: '100%',
+  },
+  savedCardChipActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#34D399',
+  },
+  savedCardChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: THEME.textSecondary,
+  },
+  savedCardChipTextActive: {
+    color: '#065F46',
+    fontWeight: '800',
   },
   geminiServiceCard: {
     backgroundColor: '#FAFBFD',

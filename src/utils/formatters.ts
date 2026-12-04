@@ -354,7 +354,7 @@ export function formatMultiCurrencyTotals(
     map[code] = (map[code] ?? 0) + item.price;
   }
 
-  const order: CurrencyCode[] = ['CNY', 'USD', 'TRY', 'BOB', 'HKD'];
+  const order: CurrencyCode[] = ['CNY', 'USD', 'TRY', 'BOB', 'JPY', 'HKD'];
   const parts = order
     .filter((code) => (map[code] ?? 0) > 0)
     .map((code) => formatMoney(map[code] ?? 0, code));

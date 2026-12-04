@@ -292,11 +292,18 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
           )
         : undefined;
 
+      const cardSubtitlePart =
+        entry.platformType === 'google_play' &&
+        matchedSummary &&
+        matchedSummary.paymentCards.length > 0
+          ? ` · 💳${matchedSummary.paymentCards.join('/')}`
+          : '';
+
       return {
         id: `plat_${key}`,
         title: cleanName,
         focusTitle: `${platMeta.shortLabel} · ${cleanName}`,
-        subtitle: `供 ${sortedAccs.length} 个AI账号 · 扣费 ${totalBilling}`,
+        subtitle: `供 ${sortedAccs.length} 个AI账号 · 扣费 ${totalBilling}${cardSubtitlePart}`,
         badgeText: platMeta.shortLabel,
         badgeLogo: platMeta.logo,
         accentColor: platMeta.tint,
@@ -808,6 +815,12 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                               acc.platformAccount || '未绑平台号'
                             );
                           }
+                          if (
+                            acc.platformType === 'google_play' &&
+                            acc.paymentCard
+                          ) {
+                            accSubParts.push(`💳${acc.paymentCard}`);
+                          }
                           accSubParts.push(`续费 ${acc.renewalDate}`);
                           if (matchedSvc?.type === 'antigravity_family') {
                             accSubParts.push(
@@ -1064,6 +1077,10 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                     style={styles.rowSubText}
                                   >
                                     {bind.exitDate}退出 · {chMeta.label}
+                                    {bind.platformType === 'google_play' &&
+                                    bind.paymentCard
+                                      ? ` · 💳${bind.paymentCard}`
+                                      : ''}
                                     {bind.accountAlias
                                       ? ` · ${bind.accountEmail}`
                                       : ''}
@@ -1088,6 +1105,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                               tier: bind.tier,
                                               price: bind.price,
                                               currency: bind.currency,
+                                              paymentCard: bind.paymentCard,
                                               reopenBindingId: bind.id,
                                               preferUsePlatformCredit:
                                                 hasPlatAvail,

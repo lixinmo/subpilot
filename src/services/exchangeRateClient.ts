@@ -13,18 +13,21 @@ const TARGET_FOREIGN_CODES: Exclude<CurrencyCode, 'CNY'>[] = [
   'USD',
   'TRY',
   'BOB',
+  'JPY',
   'HKD',
 ];
 
 /**
  * 跨区订阅实付修正系数说明：
- * - TRY（土区 App Store）：需购买礼品卡充值（网关手续费 + 卡商溢价 + 信用卡购汇点差），实付成本比裸汇高约 5.5%（如 2949.99 TRY ≈ ¥410）。
- * - BOB（玻区 Google Play）：直接刷外币卡走卡组织市场汇率（约 1 CNY ≈ 1.77 BOB），叠加入账购汇点差约 +1.4%（如 690 BOB ≈ ¥395，不到 400）。
+ * - TRY（土区 App Store）：需购买礼品卡充值（网关手续费 + 卡商溢价 + 信用卡购汇点差），实付成本比裸汇高约 5.5%（如 8999.99 TRY ≈ ¥1251）。
+ * - BOB（玻区 Google Play）：直接刷外币卡走卡组织市场汇率，叠加入账购汇点差约 +1.4%（如 690 BOB ≈ ¥395，1379.99 BOB ≈ ¥791）。
+ * - JPY（日区 App Store / Google Play）：外币卡刷卡入账点差或日区礼品卡折算损耗约 +1.5%（如 32000 JPY ≈ ¥1344）。
  * - USD / HKD：信用卡入账购汇点差约 +1.2%。
  */
 const PRACTICAL_MARKUP: Record<Exclude<CurrencyCode, 'CNY'>, number> = {
   TRY: 1.055,
   BOB: 1.014,
+  JPY: 1.015,
   USD: 1.012,
   HKD: 1.012,
 };
@@ -60,6 +63,7 @@ function buildResultFromBaseCNYMap(
     USD: 0,
     TRY: 0,
     BOB: 0,
+    JPY: 0,
     HKD: 0,
   };
 
@@ -68,6 +72,7 @@ function buildResultFromBaseCNYMap(
     USD: 0,
     TRY: 0,
     BOB: 0,
+    JPY: 0,
     HKD: 0,
   };
 
@@ -95,7 +100,7 @@ function buildResultFromBaseCNYMap(
 }
 
 /**
- * 从公开汇率源获取最新汇率（包含 USD / TRY / BOB / HKD 市场汇率），
+ * 从公开汇率源获取最新汇率（包含 USD / TRY / BOB / JPY / HKD 市场汇率），
  * 并提供「实付渠道成本汇率（含土区礼品卡溢价与外币卡点差）」与「纯市场裸汇」
  */
 export async function fetchPublicExchangeRatesToCNY(): Promise<LiveExchangeRateResult> {

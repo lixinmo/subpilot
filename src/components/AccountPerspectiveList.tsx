@@ -338,81 +338,100 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                 </View>
 
                 <View style={styles.channelBar}>
-                  <View style={styles.platformSide}>
-                    <View
-                      style={[
-                        styles.platformLogoBadge,
-                        {
-                          backgroundColor: platformMeta.bg,
-                          borderColor: platformMeta.border,
-                        },
-                      ]}
-                    >
-                      <Image
-                        source={platformMeta.logo}
-                        style={styles.channelLogo}
-                        resizeMode="contain"
-                      />
-                    </View>
-
-                    <Text numberOfLines={1} style={styles.platformAccText}>
-                      {account.platformAccount || '未绑平台号'}
-                    </Text>
-
-                    {account.platformAccount && sharedCount > 1 ? (
-                      <View style={styles.sharedCountBadge}>
-                        <Text style={styles.sharedCountText}>
-                          {sharedCount}号
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    {account.platformAccount &&
-                    sharedPlatSummary &&
-                    sharedPlatSummary.balances.some((b) => b.available > 0) ? (
-                      <Pressable
-                        hitSlop={6}
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          triggerSelectionHaptic();
-                          onInspectPlatformBalance?.(
-                            account.platformType,
-                            account.platformAccount
-                          );
-                        }}
-                        style={styles.platAvailBadge}
+                  <View style={styles.channelTopLine}>
+                    <View style={styles.platformSide}>
+                      <View
+                        style={[
+                          styles.platformLogoBadge,
+                          {
+                            backgroundColor: platformMeta.bg,
+                            borderColor: platformMeta.border,
+                          },
+                        ]}
                       >
-                        <Text style={styles.platAvailBadgeText}>
-                          退余{' '}
-                          {sharedPlatSummary.balances
-                            .filter((b) => b.available > 0)
-                            .map((b) =>
-                              formatMoney(
-                                b.available,
-                                b.currency,
-                                currencySettings
-                              )
-                            )
-                            .join('+')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
+                        <Image
+                          source={platformMeta.logo}
+                          style={styles.channelLogo}
+                          resizeMode="contain"
+                        />
+                      </View>
 
-                  <View style={styles.channelRightSide}>
-                    <Ionicons
-                      name="arrow-forward"
-                      size={11}
-                      color={THEME.textMuted}
-                    />
-                    <View style={styles.routeLogoBadge}>
-                      <Image
-                        source={channelMeta.logo}
-                        style={styles.channelLogo}
-                        resizeMode="contain"
+                      <Text numberOfLines={1} style={styles.platformAccText}>
+                        {account.platformAccount || '未绑平台号'}
+                      </Text>
+
+                      {account.platformAccount && sharedCount > 1 ? (
+                        <View style={styles.sharedCountBadge}>
+                          <Text style={styles.sharedCountText}>
+                            {sharedCount}号
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {account.platformAccount &&
+                      sharedPlatSummary &&
+                      sharedPlatSummary.balances.some((b) => b.available > 0) ? (
+                        <Pressable
+                          hitSlop={6}
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            triggerSelectionHaptic();
+                            onInspectPlatformBalance?.(
+                              account.platformType,
+                              account.platformAccount
+                            );
+                          }}
+                          style={styles.platAvailBadge}
+                        >
+                          <Text style={styles.platAvailBadgeText}>
+                            退余{' '}
+                            {sharedPlatSummary.balances
+                              .filter((b) => b.available > 0)
+                              .map((b) =>
+                                formatMoney(
+                                  b.available,
+                                  b.currency,
+                                  currencySettings
+                                )
+                              )
+                              .join('+')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+
+                    <View style={styles.channelRightSide}>
+                      <Ionicons
+                        name="arrow-forward"
+                        size={11}
+                        color={THEME.textMuted}
                       />
+                      <View style={styles.routeLogoBadge}>
+                        <Image
+                          source={channelMeta.logo}
+                          style={styles.channelLogo}
+                          resizeMode="contain"
+                        />
+                      </View>
                     </View>
                   </View>
+
+                  {account.platformType === 'google_play' &&
+                  account.paymentCard ? (
+                    <View style={styles.paymentCardBarRow}>
+                      <Ionicons
+                        name="card-outline"
+                        size={11.5}
+                        color="#047857"
+                      />
+                      <Text
+                        numberOfLines={1}
+                        style={styles.paymentCardBarText}
+                      >
+                        充值卡：{account.paymentCard}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
 
                 {!expanded && (
@@ -999,6 +1018,9 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                     <View style={styles.customerBottomLine}>
                       <Text numberOfLines={1} style={styles.customerMetaText}>
                         退出日 {bind.exitDate}
+                        {bind.platformType === 'google_play' && bind.paymentCard
+                          ? ` · 💳${bind.paymentCard}`
+                          : ''}
                         {bind.accountAlias ? ` · ${bind.accountEmail}` : ''}
                       </Text>
 
@@ -1021,6 +1043,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                                     tier: bind.tier,
                                     price: bind.price,
                                     currency: bind.currency,
+                                    paymentCard: bind.paymentCard,
                                     reopenBindingId: bind.id,
                                     preferUsePlatformCredit: hasAvailCredit,
                                   });
@@ -1249,16 +1272,33 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   channelBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    gap: 4.5,
     backgroundColor: '#F8FAFC',
     paddingHorizontal: 8.5,
     paddingVertical: 5.5,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#F1F5F9',
+  },
+  channelTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  paymentCardBarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    paddingTop: 3.5,
+    borderTopWidth: 1,
+    borderTopColor: '#EEF2F6',
+  },
+  paymentCardBarText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#047857',
   },
   platformSide: {
     flexDirection: 'row',

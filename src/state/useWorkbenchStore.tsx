@@ -97,6 +97,7 @@ export interface PlatformAccountSummary {
   platformAccount: string;
   boundChannels: SubscriptionChannel[];
   accountCount: number;
+  paymentCards: string[];
   balances: PlatformCurrencyBalance[];
   exitedBindings: PlatformChannelBindingRecord[];
 }
@@ -231,6 +232,7 @@ interface WorkbenchContextValue {
 
   accounts: AIAccount[];
   savedPlatformAccounts: SavedPlatformAccount[];
+  savedPaymentCards: string[];
   platformBalanceRecords: PlatformBalanceRecord[];
   platformChannelBindings: PlatformChannelBindingRecord[];
   ledgerEntries: LedgerEntry[];
@@ -462,7 +464,7 @@ function computePlatformCurrencyBalances(
     map.set(rec.currency, prev);
   }
 
-  const order: CurrencyCode[] = ['TRY', 'BOB', 'USD', 'HKD', 'CNY'];
+  const order: CurrencyCode[] = ['TRY', 'BOB', 'JPY', 'USD', 'HKD', 'CNY'];
   const result: PlatformCurrencyBalance[] = [];
   for (const code of order) {
     const entry = map.get(code);
@@ -985,6 +987,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       const nowIso = new Date().toISOString();
       const todayStr = toDateString(new Date());
       const cleanPlat = draft.platformAccount.trim();
+      const cleanCard =
+        draft.platformType === 'google_play'
+          ? draft.paymentCard?.trim() || undefined
+          : undefined;
       let nextPlatforms = savedPlatformAccounts;
       if (cleanPlat) {
         const pKey = `${draft.platformType}::${cleanPlat.toLowerCase()}`;
@@ -1002,8 +1008,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (draft.id) {
+        let activeLedgerToSyncId: string | undefined;
         const nextAccounts = accounts.map((acc) => {
           if (acc.id !== draft.id) return acc;
+          activeLedgerToSyncId = acc.activeLedgerEntryId;
           const renewalChanged = acc.renewalDate !== draft.renewalDate;
           const syncedServices = draft.services.map((svc) => {
             if (
@@ -1020,13 +1028,26 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             ...draft,
             services: syncedServices,
             platformAccount: cleanPlat,
+            paymentCard: cleanCard,
             id: acc.id,
             activeLedgerEntryId: acc.activeLedgerEntryId,
             createdAt: acc.createdAt,
             updatedAt: nowIso,
           };
         });
-        await persistAccounts(nextAccounts, { nextPlatforms });
+        const nextLedger = activeLedgerToSyncId
+          ? ledgerEntries.map((e) =>
+              e.id === activeLedgerToSyncId
+                ? {
+                    ...e,
+                    platformType: draft.platformType,
+                    platformAccount: cleanPlat,
+                    paymentCard: cleanCard,
+                  }
+                : e
+            )
+          : undefined;
+        await persistAccounts(nextAccounts, { nextPlatforms, nextLedger });
       } else {
         const createdId = generateId('acc');
         const shouldRecord =
@@ -1088,9 +1109,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             tier: draft.tier,
             platformType: draft.platformType,
             platformAccount: cleanPlat,
+            paymentCard: cleanCard,
             subscriptionChannel: draft.subscriptionChannel,
             title: `${draft.alias || draft.accountEmail} · 开号首期成本`,
-            subtitle: `${PRODUCT_CATALOG[draft.product].name} ${draft.tier} · ${billDate} → ${draft.renewalDate} (${PLATFORM_CATALOG[draft.platformType].shortLabel})`,
+            subtitle: `${PRODUCT_CATALOG[draft.product].name} ${draft.tier} · ${billDate} → ${draft.renewalDate} (${PLATFORM_CATALOG[draft.platformType].shortLabel}${cleanCard ? ` · 💳${cleanCard}` : ''})`,
           };
           nextLedger = [entry, ...ledgerEntries];
 
@@ -1121,6 +1143,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         const created: AIAccount = {
           ...draft,
           platformAccount: cleanPlat,
+          paymentCard: cleanCard,
           id: createdId,
           activeLedgerEntryId,
           createdAt: nowIso,
@@ -1249,6 +1272,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
 
         const totalCost = Number((target.price * months).toFixed(2));
         const cleanPlat = target.platformAccount.trim();
+        const cleanCard =
+          target.platformType === 'google_play'
+            ? target.paymentCard?.trim() || undefined
+            : undefined;
         const availCredit = cleanPlat
           ? getAvailablePlatformCredit(
               target.platformType,
@@ -1296,9 +1323,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           tier: target.tier,
           platformType: target.platformType,
           platformAccount: target.platformAccount,
+          paymentCard: cleanCard,
           subscriptionChannel: target.subscriptionChannel,
           title: `${target.alias || target.accountEmail} · 账号顺延+${months}月`,
-          subtitle: `${PRODUCT_CATALOG[target.product].name} ${target.tier} · ${oldDate} → ${nextRenewalDate} (${PLATFORM_CATALOG[target.platformType].shortLabel})`,
+          subtitle: `${PRODUCT_CATALOG[target.product].name} ${target.tier} · ${oldDate} → ${nextRenewalDate} (${PLATFORM_CATALOG[target.platformType].shortLabel}${cleanCard ? ` · 💳${cleanCard}` : ''})`,
         };
 
         let nextPlatformBalances: PlatformBalanceRecord[] | undefined;
@@ -1583,6 +1611,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       const effPlatAccount = (
         params.overridePlatformAccount ?? targetAcc.platformAccount
       ).trim();
+      const effPaymentCard =
+        effPlatType === 'google_play'
+          ? targetAcc.paymentCard?.trim() || undefined
+          : undefined;
       const safePlatRefund =
         params.mode === 'early'
           ? Math.max(0, Number(params.refundToPlatformAmount.toFixed(2)))
@@ -1615,7 +1647,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           periodEndDate: effectiveAccEndDate,
           platformType: effPlatType,
           platformAccount: effPlatAccount || existing.platformAccount,
-          subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${existing.date} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${params.mode === 'early' && safePlatRefund > 0 ? ' · 退回平台' : ''})`,
+          paymentCard: effPaymentCard ?? existing.paymentCard,
+          subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${existing.date} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${effPaymentCard ? ` · 💳${effPaymentCard}` : ''}${params.mode === 'early' && safePlatRefund > 0 ? ' · 退回平台' : ''})`,
         };
       } else if (targetAcc.price > 0 || safePlatRefund > 0) {
         linkedAccLedgerId = generateId('led');
@@ -1653,9 +1686,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             tier: targetAcc.tier,
             platformType: effPlatType,
             platformAccount: effPlatAccount,
+            paymentCard: effPaymentCard,
             subscriptionChannel: targetAcc.subscriptionChannel,
             title: `${targetAcc.alias || targetAcc.accountEmail} · 账号开号成本`,
-            subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${fallbackBillDate} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${params.mode === 'early' && safePlatRefund > 0 ? ' · 退回平台' : ''})`,
+            subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${fallbackBillDate} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${effPaymentCard ? ` · 💳${effPaymentCard}` : ''}${params.mode === 'early' && safePlatRefund > 0 ? ' · 退回平台' : ''})`,
           },
           ...workingLedger,
         ];
@@ -1761,6 +1795,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           exitMode: params.mode,
           platformType: effPlatType,
           platformAccount: effPlatAccount,
+          paymentCard: effPaymentCard,
           product: targetAcc.product,
           accountEmail: targetAcc.accountEmail.trim(),
           accountAlias: targetAcc.alias,
@@ -3320,12 +3355,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             tier: acc.tier,
             platformType: acc.platformType,
             platformAccount: acc.platformAccount,
+            paymentCard:
+              acc.platformType === 'google_play'
+                ? acc.paymentCard?.trim() || undefined
+                : undefined,
             subscriptionChannel: acc.subscriptionChannel,
             title:
               idx === 0
                 ? `${acc.alias || acc.accountEmail} · 首期开号成本`
                 : `${acc.alias || acc.accountEmail} · 第${idx + 1}期续费成本`,
-            subtitle: `${PRODUCT_CATALOG[acc.product].name} ${acc.tier} · ${p.billDate} → ${p.periodEndDate} (${PLATFORM_CATALOG[acc.platformType].shortLabel})`,
+            subtitle: `${PRODUCT_CATALOG[acc.product].name} ${acc.tier} · ${p.billDate} → ${p.periodEndDate} (${PLATFORM_CATALOG[acc.platformType].shortLabel}${acc.platformType === 'google_play' && acc.paymentCard?.trim() ? ` · 💳${acc.paymentCard.trim()}` : ''})`,
           });
         });
       }
@@ -3603,8 +3642,68 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     setFocusedGroup(null);
   }, []);
 
+  const savedPaymentCards = useMemo<string[]>(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const pushCard = (raw?: string) => {
+      const clean = raw?.trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        list.push(clean);
+      }
+    };
+    for (const acc of accounts) {
+      if (acc.platformType === 'google_play') pushCard(acc.paymentCard);
+    }
+    for (const bind of platformChannelBindings) {
+      if (bind.platformType === 'google_play') pushCard(bind.paymentCard);
+    }
+    for (const led of ledgerEntries) {
+      if (led.platformType === 'google_play') pushCard(led.paymentCard);
+    }
+    return list;
+  }, [accounts, platformChannelBindings, ledgerEntries]);
+
   const platformSummaries = useMemo<PlatformAccountSummary[]>(() => {
     const map = new Map<string, PlatformAccountSummary>();
+    const getCardsForPlatform = (
+      platformType: PaymentPlatform,
+      platformAccount: string
+    ): string[] => {
+      if (platformType !== 'google_play') return [];
+      const clean = platformAccount.trim().toLowerCase();
+      if (!clean) return [];
+      const seen = new Set<string>();
+      const cards: string[] = [];
+      const add = (raw?: string) => {
+        const c = raw?.trim();
+        if (!c) return;
+        const k = c.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          cards.push(c);
+        }
+      };
+      for (const a of accounts) {
+        if (
+          a.platformType === 'google_play' &&
+          a.platformAccount.trim().toLowerCase() === clean
+        ) {
+          add(a.paymentCard);
+        }
+      }
+      for (const b of platformChannelBindings) {
+        if (
+          b.platformType === 'google_play' &&
+          b.platformAccount.trim().toLowerCase() === clean
+        ) {
+          add(b.paymentCard);
+        }
+      }
+      return cards;
+    };
     const getBindingsForPlatform = (
       platformType: PaymentPlatform,
       platformAccount: string
@@ -3637,6 +3736,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           platformAccount: clean,
           boundChannels: [],
           accountCount: 0,
+          paymentCards: getCardsForPlatform(saved.platformType, clean),
           balances: computePlatformCurrencyBalances(
             platformBalanceRecords,
             saved.platformType,
@@ -3662,6 +3762,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           platformAccount: cleanAcc,
           boundChannels: [acc.subscriptionChannel],
           accountCount: 1,
+          paymentCards: getCardsForPlatform(acc.platformType, cleanAcc),
           balances: computePlatformCurrencyBalances(
             platformBalanceRecords,
             acc.platformType,
@@ -3683,6 +3784,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           platformAccount: cleanPlat,
           boundChannels: [],
           accountCount: 0,
+          paymentCards: getCardsForPlatform(rec.platformType, cleanPlat),
           balances: computePlatformCurrencyBalances(
             platformBalanceRecords,
             rec.platformType,
@@ -3704,6 +3806,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           platformAccount: cleanPlat,
           boundChannels: [],
           accountCount: 0,
+          paymentCards: getCardsForPlatform(bind.platformType, cleanPlat),
           balances: computePlatformCurrencyBalances(
             platformBalanceRecords,
             bind.platformType,
@@ -3729,6 +3832,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       setActiveTab,
       accounts,
       savedPlatformAccounts,
+      savedPaymentCards,
       platformBalanceRecords,
       platformChannelBindings,
       ledgerEntries,
@@ -3798,6 +3902,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       setActiveTab,
       accounts,
       savedPlatformAccounts,
+      savedPaymentCards,
       platformBalanceRecords,
       platformChannelBindings,
       ledgerEntries,

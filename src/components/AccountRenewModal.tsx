@@ -148,6 +148,9 @@ export const AccountRenewModal: React.FC<AccountRenewModalProps> = ({
             <Text numberOfLines={1} style={styles.subtitle}>
               {account.alias || account.accountEmail} · {prodMeta.name}{' '}
               {account.tier}
+              {account.platformType === 'google_play' && account.paymentCard
+                ? ` · 💳${account.paymentCard}`
+                : ''}
             </Text>
           </View>
           <Pressable onPress={onClose} hitSlop={8}>
