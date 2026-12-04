@@ -447,6 +447,7 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
                 value={manualDate}
                 onChange={setManualDate}
                 accentColor="#059669"
+                mode="event"
               />
 
               <TextInput

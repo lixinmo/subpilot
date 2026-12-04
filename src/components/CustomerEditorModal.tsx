@@ -1286,6 +1286,17 @@ export const CustomerEditorModal: React.FC<CustomerEditorModalProps> = ({
                     value={startDate}
                     onChange={setStartDate}
                     accentColor={prodMeta.accent}
+                    mode="event"
+                    customBadge={
+                      usedInfoPreview
+                        ? {
+                            label: usedInfoPreview.label,
+                            textColor: prodMeta.accent,
+                            bgColor: prodMeta.accentSoft,
+                            borderColor: prodMeta.accentBorder,
+                          }
+                        : undefined
+                    }
                   />
                 </View>
               )}

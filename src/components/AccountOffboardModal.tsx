@@ -30,6 +30,7 @@ import {
 } from '../types/models';
 import { getCustomerDisplayName } from '../utils/customerIdentity';
 import {
+  calculateCustomerEarlyOffboardRefund,
   calculateEarlyOffboardRefund,
   diffDaysBetweenDates,
   formatMoney,
@@ -248,19 +249,23 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
         service.type,
         account.renewalDate
       );
-      const cCalc = calculateEarlyOffboardRefund({
+      const cCalc = calculateCustomerEarlyOffboardRefund({
         price: origPrice,
         offboardDate,
         expiryDate: effExpiry,
-        startDate: existingBill?.date || customer.startDate,
+        serviceType: service.type,
+        customerStartDate: customer.startDate,
+        activeBillDate: existingBill?.date,
+        activeBillCategory: existingBill?.category,
+        activeBillSubtitle: existingBill?.subtitle,
       });
 
       const rawInput = perCustRefundTextMap[key] ?? '';
       const numericRefund =
         rawInput.trim() === ''
-          ? bound
-            ? NaN
-            : cCalc.suggestedRefund
+          ? cCalc.canAutoProrate
+            ? cCalc.suggestedRefund
+            : NaN
           : Number(rawInput);
 
       return {
@@ -269,6 +274,9 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
         customer,
         origPrice,
         bound,
+        canAutoProrate: cCalc.canAutoProrate,
+        cycleStartDate: cCalc.cycleStartDate,
+        usedDays: cCalc.usedDays,
         effExpiry,
         remainingDays: cCalc.remainingDays,
         cycleDays: cCalc.cycleDays,
@@ -558,6 +566,22 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
                 value={offboardDate}
                 onChange={handleChangeOffboardDate}
                 accentColor="#D97706"
+                mode="event"
+                customBadge={
+                  accCalc.remainingDays > 0
+                    ? {
+                        label: `剩余${accCalc.remainingDays}天`,
+                        textColor: '#B45309',
+                        bgColor: '#FEF3C7',
+                        borderColor: '#FDE68A',
+                      }
+                    : {
+                        label: '剩余0天',
+                        textColor: '#64748B',
+                        bgColor: '#F1F5F9',
+                        borderColor: '#E2E8F0',
+                      }
+                }
               />
             </View>
 
@@ -705,6 +729,7 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
                 value={offboardDate}
                 onChange={handleChangeOffboardDate}
                 accentColor="#059669"
+                mode="event"
               />
             </View>
             <View style={styles.summaryLine}>
@@ -969,9 +994,9 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
                         </View>
 
                         <Text style={styles.custCalcHint}>
-                          {item.bound
-                            ? '随号配额服务 · 请输入协商退费金额（不退填 0）'
-                            : `到期 ${item.effExpiry} · 剩 ${item.remainingDays}天 · 建议退 ${cSym}${item.suggestedRefund}`}
+                          {!item.canAutoProrate
+                            ? '随号配额服务(未填订阅日) · 请输入协商退费金额（不退填 0）'
+                            : `起算 ${item.cycleStartDate.slice(5)} · 已用 ${item.usedDays}天 · 剩 ${item.remainingDays}/30天 · 建议退 ${cSym}${item.suggestedRefund}`}
                         </Text>
 
                         <View style={styles.custRefundActionRow}>
@@ -992,7 +1017,7 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
                               }}
                               keyboardType="decimal-pad"
                               placeholder={
-                                item.bound
+                                !item.canAutoProrate
                                   ? '输入退费'
                                   : `${item.suggestedRefund}`
                               }

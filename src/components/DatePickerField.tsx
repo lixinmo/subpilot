@@ -5,9 +5,11 @@ import { THEME } from '../constants/catalog';
 import {
   addDaysToDateString,
   addMonthsToDateString,
+  diffDaysBetweenDates,
   getRenewalStatus,
   isValidDateString,
   parseDateString,
+  shiftMonthsFromDateString,
   toDateString,
 } from '../utils/formatters';
 import { triggerSelectionHaptic } from './AnimatedPrimitives';
@@ -44,9 +46,19 @@ function buildMonthGrid(year: number, monthIndex: number): CalendarCell[] {
   return cells;
 }
 
+export type DatePickerBadgeMode = 'expiry' | 'event';
+
+export interface DatePickerCustomBadge {
+  label: string;
+  textColor: string;
+  bgColor: string;
+  borderColor: string;
+}
+
 interface CalendarPopupBodyProps {
   initialDate: string;
   accentColor: string;
+  mode: DatePickerBadgeMode;
   onSelectDate: (nextDateStr: string) => void;
   onClose: () => void;
 }
@@ -54,6 +66,7 @@ interface CalendarPopupBodyProps {
 const CalendarPopupBody: React.FC<CalendarPopupBodyProps> = ({
   initialDate,
   accentColor,
+  mode,
   onSelectDate,
   onClose,
 }) => {
@@ -90,14 +103,27 @@ const CalendarPopupBody: React.FC<CalendarPopupBodyProps> = ({
     }
   };
 
-  const shortcuts = [
-    { label: '今天', calc: () => todayStr },
-    { label: '+7天', calc: () => addDaysToDateString(selectedStr, 7) },
-    { label: '+1月', calc: () => addMonthsToDateString(selectedStr, 1) },
-    { label: '+3月', calc: () => addMonthsToDateString(selectedStr, 3) },
-    { label: '+半年', calc: () => addMonthsToDateString(selectedStr, 6) },
-    { label: '+1年', calc: () => addMonthsToDateString(selectedStr, 12) },
-  ];
+  const shortcuts =
+    mode === 'event'
+      ? [
+          { label: '今天', calc: () => todayStr },
+          { label: '昨天', calc: () => addDaysToDateString(todayStr, -1) },
+          { label: '-2天', calc: () => addDaysToDateString(todayStr, -2) },
+          { label: '-3天', calc: () => addDaysToDateString(todayStr, -3) },
+          { label: '-7天', calc: () => addDaysToDateString(todayStr, -7) },
+          {
+            label: '-1月',
+            calc: () => shiftMonthsFromDateString(selectedStr, -1),
+          },
+        ]
+      : [
+          { label: '今天', calc: () => todayStr },
+          { label: '+7天', calc: () => addDaysToDateString(selectedStr, 7) },
+          { label: '+1月', calc: () => addMonthsToDateString(selectedStr, 1) },
+          { label: '+3月', calc: () => addMonthsToDateString(selectedStr, 3) },
+          { label: '+半年', calc: () => addMonthsToDateString(selectedStr, 6) },
+          { label: '+1年', calc: () => addMonthsToDateString(selectedStr, 12) },
+        ];
 
   return (
     <View style={styles.calContainer}>
@@ -233,16 +259,60 @@ const CalendarPopupBody: React.FC<CalendarPopupBodyProps> = ({
   );
 };
 
+function buildEventRelativeBadge(
+  safeDateStr: string,
+  accentColor: string
+): DatePickerCustomBadge {
+  const todayStr = toDateString(new Date());
+  const diffFromDateToToday = diffDaysBetweenDates(safeDateStr, todayStr);
+  if (diffFromDateToToday === 0) {
+    return {
+      label: '今天',
+      textColor: accentColor,
+      bgColor: `${accentColor}14`,
+      borderColor: `${accentColor}38`,
+    };
+  }
+  if (diffFromDateToToday === 1) {
+    return {
+      label: '昨天',
+      textColor: '#475569',
+      bgColor: '#F1F5F9',
+      borderColor: '#E2E8F0',
+    };
+  }
+  if (diffFromDateToToday > 1) {
+    return {
+      label: `${diffFromDateToToday}天前`,
+      textColor: '#475569',
+      bgColor: '#F1F5F9',
+      borderColor: '#E2E8F0',
+    };
+  }
+  return {
+    label: `${Math.abs(diffFromDateToToday)}天后`,
+    textColor: '#0284C7',
+    bgColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  };
+}
+
 interface DatePickerFieldProps {
   value: string;
   onChange: (nextDate: string) => void;
   accentColor?: string;
+  /** 'expiry'(默认): 到期/续费日；'event': 退出日/下车日/订阅起算日/记账日（不显示逾期或今日到期） */
+  mode?: DatePickerBadgeMode;
+  /** 可选自定义右侧胶囊标签（如退出日直接展示「剩余 X 天」） */
+  customBadge?: DatePickerCustomBadge;
 }
 
 export const DatePickerField: React.FC<DatePickerFieldProps> = ({
   value,
   onChange,
   accentColor = '#4F46E5',
+  mode = 'expiry',
+  customBadge,
 }) => {
   const barRef = useRef<View | null>(null);
   const { openPopover } = usePopoverPortal();
@@ -252,7 +322,20 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
     : toDateString(new Date());
   const parsed = parseDateString(safeDateStr);
   const weekdayLabel = WEEKDAY_FULL[parsed.getDay()];
-  const status = getRenewalStatus(safeDateStr);
+
+  const badge: DatePickerCustomBadge = useMemo(() => {
+    if (customBadge) return customBadge;
+    if (mode === 'event') {
+      return buildEventRelativeBadge(safeDateStr, accentColor);
+    }
+    const st = getRenewalStatus(safeDateStr);
+    return {
+      label: st.shortLabel,
+      textColor: st.textColor,
+      bgColor: st.bgColor,
+      borderColor: st.borderColor,
+    };
+  }, [customBadge, mode, safeDateStr, accentColor]);
 
   const handleStepDay = (deltaDays: number) => {
     triggerSelectionHaptic();
@@ -273,6 +356,7 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
         <CalendarPopupBody
           initialDate={safeDateStr}
           accentColor={accentColor}
+          mode={mode}
           onSelectDate={onChange}
           onClose={close}
         />
@@ -310,11 +394,14 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
           <View
             style={[
               styles.statusBadge,
-              { backgroundColor: status.bgColor, borderColor: status.borderColor },
+              {
+                backgroundColor: badge.bgColor,
+                borderColor: badge.borderColor,
+              },
             ]}
           >
-            <Text style={[styles.statusBadgeText, { color: status.textColor }]}>
-              {status.shortLabel}
+            <Text style={[styles.statusBadgeText, { color: badge.textColor }]}>
+              {badge.label}
             </Text>
           </View>
           <Ionicons

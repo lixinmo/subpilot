@@ -712,6 +712,7 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
               value={selectedDay}
               onChange={setSelectedDay}
               accentColor="#059669"
+              mode="event"
             />
           )}
         </View>
@@ -1115,6 +1116,7 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
               value={manualDate}
               onChange={setManualDate}
               accentColor={manualType === 'income' ? '#059669' : '#E11D48'}
+              mode="event"
             />
           </View>
 

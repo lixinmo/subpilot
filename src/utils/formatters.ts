@@ -9,6 +9,7 @@ import {
   CurrencyCode,
   CurrencySettings,
   CustomerSubscription,
+  LedgerCategory,
   ServiceType,
 } from '../types/models';
 
@@ -158,7 +159,7 @@ export function getElapsedDaysSinceExit(exitDateStr: string): {
 }
 
 /**
- * 提前下车应退金额与结算净收入计算
+ * AI 账号提前退出（退回平台余额）应退金额与净值折算：保留按自然周期实际天数折算
  */
 export function calculateEarlyOffboardRefund(params: {
   price: number;
@@ -205,6 +206,161 @@ export function calculateEarlyOffboardRefund(params: {
   return {
     remainingDays,
     cycleDays,
+    suggestedRefund,
+    netIncome,
+  };
+}
+
+export interface CustomerEarlyOffboardRefundResult {
+  /** 是否支持按 30 天周期自动折算（常规月付始终支持；colab/Flow 填写了客户订阅日时支持，未填时由用户手填） */
+  canAutoProrate: boolean;
+  /** 本周期起算日期 YYYY-MM-DD */
+  cycleStartDate: string;
+  /** 实际已用天数（按日期差：退车日 - 本期起算日，最小为 0） */
+  usedDays: number;
+  /** 剩余可退天数（固定按 30 天本周期减去实际已用天数，范围 0~30） */
+  remainingDays: number;
+  /** 客户退车固定核算周期天数（30 天） */
+  cycleDays: number;
+  /** 按剩余时间比例折算的建议退款金额 */
+  suggestedRefund: number;
+  /** 扣除建议退款后的本期实收净额 */
+  netIncome: number;
+}
+
+function extractRenewPeriodStartFromSubtitle(
+  subtitle: string | undefined,
+  expiryDate: string
+): string | null {
+  if (!subtitle || !isValidDateString(expiryDate)) return null;
+  const match = subtitle.match(/(\d{4}-\d{2}-\d{2})\s*→\s*(\d{4}-\d{2}-\d{2})/);
+  if (!match) return null;
+  const [, startCandidate, endCandidate] = match;
+  if (!isValidDateString(startCandidate) || endCandidate !== expiryDate) {
+    return null;
+  }
+  const span = diffDaysBetweenDates(startCandidate, expiryDate);
+  return span >= 28 && span <= 31 ? startCandidate : null;
+}
+
+/**
+ * 客户退车应退金额折算（统一按 30 天算本周期，减去实际已用时间，剩余时间按比例退款）：
+ * - 常规月付服务：自动推导本周期起算日，按 30 - 已用天数 折算建议退费
+ * - colab / Flow：填写了客户订阅日（startDate）时同样按 30 - 已用天数 自动折算；未填时保持手动输入
+ */
+export function calculateCustomerEarlyOffboardRefund(params: {
+  price: number;
+  offboardDate: string;
+  expiryDate: string;
+  serviceType: ServiceType;
+  customerStartDate?: string;
+  activeBillDate?: string;
+  activeBillCategory?: LedgerCategory;
+  activeBillSubtitle?: string;
+}): CustomerEarlyOffboardRefundResult {
+  const CYCLE_DAYS = 30;
+  const safePrice =
+    Number.isFinite(params.price) && params.price > 0 ? params.price : 0;
+  const bound = isAccountBoundService(params.serviceType);
+
+  if (bound) {
+    const hasExplicitStart = Boolean(
+      params.customerStartDate && isValidDateString(params.customerStartDate)
+    );
+    if (!hasExplicitStart) {
+      return {
+        canAutoProrate: false,
+        cycleStartDate: params.offboardDate,
+        usedDays: 0,
+        remainingDays: 0,
+        cycleDays: CYCLE_DAYS,
+        suggestedRefund: 0,
+        netIncome: Number(safePrice.toFixed(2)),
+      };
+    }
+
+    let cycleStartDate = params.customerStartDate!.trim();
+    if (
+      params.activeBillCategory === 'customer_renew' &&
+      params.activeBillDate &&
+      isValidDateString(params.activeBillDate) &&
+      params.activeBillDate.trim() > cycleStartDate
+    ) {
+      cycleStartDate = params.activeBillDate.trim();
+    }
+
+    const usedDays = isValidDateString(params.offboardDate)
+      ? Math.max(0, diffDaysBetweenDates(cycleStartDate, params.offboardDate))
+      : 0;
+    const remainingDays = Math.max(0, CYCLE_DAYS - usedDays);
+    const ratio =
+      remainingDays <= 0 ? 0 : Math.min(1, remainingDays / CYCLE_DAYS);
+    const suggestedRefund = Number((safePrice * ratio).toFixed(2));
+    const netIncome = Number(Math.max(0, safePrice - suggestedRefund).toFixed(2));
+
+    return {
+      canAutoProrate: true,
+      cycleStartDate,
+      usedDays,
+      remainingDays,
+      cycleDays: CYCLE_DAYS,
+      suggestedRefund,
+      netIncome,
+    };
+  }
+
+  // 常规月付服务：推导本周期起算日
+  let cycleStartDate = isValidDateString(params.expiryDate)
+    ? shiftMonthsFromDateString(params.expiryDate, -1)
+    : params.offboardDate;
+
+  if (params.activeBillCategory === 'customer_renew') {
+    const renewPeriodStart = extractRenewPeriodStartFromSubtitle(
+      params.activeBillSubtitle,
+      params.expiryDate
+    );
+    if (renewPeriodStart) {
+      cycleStartDate = renewPeriodStart;
+    }
+  } else if (
+    params.activeBillDate &&
+    isValidDateString(params.activeBillDate) &&
+    isValidDateString(params.expiryDate)
+  ) {
+    const span = diffDaysBetweenDates(params.activeBillDate, params.expiryDate);
+    if (span >= 1 && span <= 35) {
+      cycleStartDate = params.activeBillDate.trim();
+    }
+  } else if (
+    params.customerStartDate &&
+    isValidDateString(params.customerStartDate) &&
+    isValidDateString(params.expiryDate)
+  ) {
+    const span = diffDaysBetweenDates(
+      params.customerStartDate,
+      params.expiryDate
+    );
+    if (span >= 1 && span <= 35) {
+      cycleStartDate = params.customerStartDate.trim();
+    }
+  }
+
+  const usedDays =
+    isValidDateString(cycleStartDate) && isValidDateString(params.offboardDate)
+      ? Math.max(0, diffDaysBetweenDates(cycleStartDate, params.offboardDate))
+      : 0;
+  const remainingDays = Math.max(0, CYCLE_DAYS - usedDays);
+  const ratio =
+    remainingDays <= 0 ? 0 : Math.min(1, remainingDays / CYCLE_DAYS);
+  const suggestedRefund = Number((safePrice * ratio).toFixed(2));
+  const netIncome = Number(Math.max(0, safePrice - suggestedRefund).toFixed(2));
+
+  return {
+    canAutoProrate: true,
+    cycleStartDate,
+    usedDays,
+    remainingDays,
+    cycleDays: CYCLE_DAYS,
     suggestedRefund,
     netIncome,
   };
@@ -438,6 +594,9 @@ export function inferInitialCycleStartDate(params: {
     return todayStr;
   }
   if (isValidDateString(params.expiryDate)) {
+    if (params.expiryDate.trim() === addMonthsToDateString(todayStr, 1)) {
+      return todayStr;
+    }
     return shiftMonthsFromDateString(params.expiryDate, -1);
   }
   return todayStr;

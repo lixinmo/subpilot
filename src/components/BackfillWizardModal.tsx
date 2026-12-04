@@ -374,6 +374,7 @@ export const BackfillWizardModal: React.FC<BackfillWizardModalProps> = ({
                           }))
                         }
                         accentColor={prodMeta.accent}
+                        mode="event"
                       />
 
                       <View style={styles.previewBannerGreen}>
@@ -567,6 +568,7 @@ export const BackfillWizardModal: React.FC<BackfillWizardModalProps> = ({
                         }))
                       }
                       accentColor={prodMeta.accent}
+                      mode="event"
                     />
 
                     <View style={styles.previewBannerRose}>

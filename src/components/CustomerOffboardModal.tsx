@@ -22,7 +22,7 @@ import {
 } from '../types/models';
 import { getCustomerDisplayName } from '../utils/customerIdentity';
 import {
-  calculateEarlyOffboardRefund,
+  calculateCustomerEarlyOffboardRefund,
   formatMoney,
   getEffectiveCustomerRenewalDate,
   isAccountBoundService,
@@ -87,8 +87,12 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
 
   const calc = useMemo(() => {
     if (!target) {
+      const today = toDateString(new Date());
       return {
-        expiryDate: toDateString(new Date()),
+        expiryDate: today,
+        canAutoProrate: false,
+        cycleStartDate: today,
+        usedDays: 0,
         remainingDays: 0,
         cycleDays: 30,
         suggestedRefund: 0,
@@ -101,11 +105,15 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
       service.type,
       account.renewalDate
     );
-    const res = calculateEarlyOffboardRefund({
+    const res = calculateCustomerEarlyOffboardRefund({
       price: baseOriginalPrice,
       offboardDate,
       expiryDate,
-      startDate: existingBill?.date || customer.startDate,
+      serviceType: service.type,
+      customerStartDate: customer.startDate,
+      activeBillDate: existingBill?.date,
+      activeBillCategory: existingBill?.category,
+      activeBillSubtitle: existingBill?.subtitle,
     });
     return { expiryDate, ...res };
   }, [target, offboardDate, baseOriginalPrice, existingBill]);
@@ -118,11 +126,11 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
   const custName = getCustomerDisplayName(customer);
   const currencySymbol = CURRENCY_CATALOG[customer.currency]?.symbol ?? '¥';
 
-  // colab / Flow 退费下车时由用户直接填写退费金额；常规月付服务未填时默认按剩余天数自动折算
+  // 常规月付及已填订阅日的 colab / Flow 未手填时默认按「30天本周期 - 实际已用天数」自动折算；未填订阅日的 colab / Flow 由用户手填退费金额
   const actualRefund =
     mode === 'normal'
       ? 0
-      : isBoundQuotaService
+      : !calc.canAutoProrate
       ? customRefundText.trim() === ''
         ? NaN
         : Number(customRefundText)
@@ -143,7 +151,7 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
       return;
     }
     if (mode === 'early') {
-      if (isBoundQuotaService && customRefundText.trim() === '') {
+      if (!calc.canAutoProrate && customRefundText.trim() === '') {
         setErrorMsg('请填写退费金额');
         return;
       }
@@ -242,6 +250,7 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
                   value={offboardDate}
                   onChange={setOffboardDate}
                   accentColor="#059669"
+                  mode="event"
                 />
               </View>
             )}
@@ -301,6 +310,24 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
                 value={offboardDate}
                 onChange={setOffboardDate}
                 accentColor="#D97706"
+                mode="event"
+                customBadge={
+                  calc.canAutoProrate
+                    ? calc.remainingDays > 0
+                      ? {
+                          label: `剩余${calc.remainingDays}天`,
+                          textColor: '#B45309',
+                          bgColor: '#FEF3C7',
+                          borderColor: '#FDE68A',
+                        }
+                      : {
+                          label: '剩余0天',
+                          textColor: '#64748B',
+                          bgColor: '#F1F5F9',
+                          borderColor: '#E2E8F0',
+                        }
+                    : undefined
+                }
               />
             </View>
 
@@ -313,16 +340,21 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
                 </Text>
                 <Text style={styles.summaryValue}>
                   +{formatMoney(baseOriginalPrice, customer.currency)}
-                  {!isBoundQuotaService ? ` · 到期 ${calc.expiryDate}` : ''}
+                  {!isBoundQuotaService
+                    ? ` · 到期 ${calc.expiryDate}`
+                    : calc.canAutoProrate
+                    ? ` · 起算 ${calc.cycleStartDate}`
+                    : ''}
                 </Text>
               </View>
 
-              {!isBoundQuotaService && (
+              {calc.canAutoProrate && (
                 <View style={styles.summaryLine}>
-                  <Text style={styles.summaryLabel}>剩余未使用天数</Text>
+                  <Text style={styles.summaryLabel}>
+                    30天周期折算 ({calc.cycleStartDate.slice(5)}起)
+                  </Text>
                   <Text style={styles.remainHighlight}>
-                    剩余 {calc.remainingDays} 天（本期按 {calc.cycleDays}{' '}
-                    天折算）
+                    已用 {calc.usedDays} 天 · 剩 {calc.remainingDays}/30 天
                   </Text>
                 </View>
               )}
@@ -330,13 +362,13 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
               <View style={styles.refundInputBlock}>
                 <View style={styles.summaryLine}>
                   <Text style={styles.refundInputLabel}>
-                    {isBoundQuotaService
+                    {!calc.canAutoProrate
                       ? `输入退费金额 (${customer.currency}) *`
-                      : `在原账单中附加退费 (-${customer.currency})`}
+                      : `原账单附加退费 (-${customer.currency})`}
                   </Text>
-                  {!isBoundQuotaService && (
+                  {calc.canAutoProrate && (
                     <Text style={styles.refundSuggestHint}>
-                      按天折算建议退：{currencySymbol}
+                      建议退：{currencySymbol}
                       {calc.suggestedRefund}
                     </Text>
                   )}
@@ -348,16 +380,16 @@ export const CustomerOffboardModal: React.FC<CustomerOffboardModalProps> = ({
                     onChangeText={setCustomRefundText}
                     keyboardType="decimal-pad"
                     placeholder={
-                      isBoundQuotaService
+                      !calc.canAutoProrate
                         ? '请填写退费金额'
                         : `${calc.suggestedRefund}`
                     }
                     placeholderTextColor={
-                      isBoundQuotaService ? THEME.textMuted : '#64748B'
+                      !calc.canAutoProrate ? THEME.textMuted : '#64748B'
                     }
                     style={styles.refundInput}
                   />
-                  {!isBoundQuotaService && customRefundText.trim() === '' ? (
+                  {calc.canAutoProrate && customRefundText.trim() === '' ? (
                     <View style={styles.autoTag}>
                       <Text style={styles.autoTagText}>自动折算</Text>
                     </View>
