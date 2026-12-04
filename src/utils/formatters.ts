@@ -131,6 +131,33 @@ export function getCustomerUsedTimeInfo(
 }
 
 /**
+ * 计算 AI 账号退出日距今天数描述（辅助判断平台与途径绑定冷却期）
+ */
+export function getElapsedDaysSinceExit(exitDateStr: string): {
+  days: number;
+  shortLabel: string;
+  fullLabel: string;
+} {
+  if (!exitDateStr || !isValidDateString(exitDateStr)) {
+    return { days: 0, shortLabel: '已退出', fullLabel: '已退出' };
+  }
+  const todayStr = toDateString(new Date());
+  const days = diffDaysBetweenDates(exitDateStr, todayStr);
+  if (days <= 0) {
+    return {
+      days: 0,
+      shortLabel: '今日退出',
+      fullLabel: `${exitDateStr} 退出（今日）`,
+    };
+  }
+  return {
+    days,
+    shortLabel: `退${days}天`,
+    fullLabel: `${exitDateStr} 退出（已过 ${days} 天）`,
+  };
+}
+
+/**
  * 提前下车应退金额与结算净收入计算
  */
 export function calculateEarlyOffboardRefund(params: {

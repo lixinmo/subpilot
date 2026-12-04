@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   CAR_SIZE_OPTIONS,
@@ -13,6 +13,7 @@ import {
 } from '../constants/catalog';
 import { FocusedContextInfo, useWorkbench } from '../state/useWorkbenchStore';
 import {
+  AccountPresetDraft,
   AccountServiceSlot,
   AIAccount,
   CarSize,
@@ -29,6 +30,7 @@ import {
   formatMoney,
   getCustomerUsedTimeInfo,
   getEffectiveCustomerRenewalDate,
+  getElapsedDaysSinceExit,
   getRenewalStatus,
   isAccountBoundService,
   parseDateString,
@@ -51,6 +53,7 @@ interface AccountPerspectiveListProps {
   onEditAccount: (account: AIAccount) => void;
   onRenewAccountWithCheck: (account: AIAccount) => void;
   onOffboardAccount: (account: AIAccount) => void;
+  onReopenFromBinding?: (preset: AccountPresetDraft) => void;
   onInspectPlatformBalance?: (
     platformType: PaymentPlatform,
     platformAccount: string
@@ -97,6 +100,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
   onEditAccount,
   onRenewAccountWithCheck,
   onOffboardAccount,
+  onReopenFromBinding,
   onInspectPlatformBalance,
   onAddCustomer,
   onEditCustomer,
@@ -106,7 +110,12 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
   const {
     focusedGroup,
     urgencyFilter,
+    productFilter,
     platformSummaries,
+    platformChannelBindings,
+    getAvailablePlatformCredit,
+    setPlatformChannelBindingStatus,
+    deletePlatformChannelBinding,
     currencySettings,
     toggleDisplayCurrency,
     quickRenewCustomer,
@@ -114,9 +123,25 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
     updateServiceFlowMode,
   } = useWorkbench();
 
+  const [bindingsExpanded, setBindingsExpanded] = useState(true);
+
+  const scopedExitedBindings = useMemo(() => {
+    if (urgencyFilter !== 'all') return [];
+    const base =
+      productFilter === 'all'
+        ? platformChannelBindings
+        : platformChannelBindings.filter((b) => b.product === productFilter);
+    return [...base].sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+      const d = b.exitDate.localeCompare(a.exitDate);
+      if (d !== 0) return d;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }, [urgencyFilter, productFilter, platformChannelBindings]);
+
   const triggerKey = `account-${accounts.length}-${urgencyFilter}`;
 
-  if (accounts.length === 0) {
+  if (accounts.length === 0 && scopedExitedBindings.length === 0) {
     return (
       <View style={styles.emptyBox}>
         <Ionicons name="layers-outline" size={34} color={THEME.textMuted} />
@@ -847,6 +872,220 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
           </CascadeCardEntrance>
         );
       })}
+
+      {/* 底部：已退出 AI 账号的「平台 ↔ AI号 + 途径」历史绑定留存卡片 */}
+      {scopedExitedBindings.length > 0 && (
+        <View style={styles.exitedBindSectionCard}>
+          <Pressable
+            onPress={() => {
+              triggerSelectionHaptic();
+              setBindingsExpanded((prev) => !prev);
+            }}
+            style={styles.exitedBindHeader}
+          >
+            <View style={styles.exitedBindTitleWrap}>
+              <View style={styles.exitedBindIconBox}>
+                <Ionicons name="link-outline" size={14} color="#B45309" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.exitedBindTitle}>
+                  已退出账号 · 平台途径绑定留存 (有效{' '}
+                  {
+                    scopedExitedBindings.filter((b) => b.status === 'active')
+                      .length
+                  }{' '}
+                  / 共 {scopedExitedBindings.length})
+                </Text>
+                <Text numberOfLines={1} style={styles.exitedBindSub}>
+                  记录退出日与对应平台途径，方便判断绑定是否仍在、一键原路重开或手动设作废
+                </Text>
+              </View>
+            </View>
+            <RotatingChevron expanded={bindingsExpanded} />
+          </Pressable>
+
+          <AnimatedCollapsible expanded={bindingsExpanded}>
+            <View style={styles.exitedBindRows}>
+              {scopedExitedBindings.map((bind) => {
+                const isVoided = bind.status === 'voided';
+                const pm = PLATFORM_CATALOG[bind.platformType];
+                const prodM = PRODUCT_CATALOG[bind.product];
+                const chM = getChannelMeta(
+                  bind.subscriptionChannel,
+                  bind.product
+                );
+                const elapsed = getElapsedDaysSinceExit(bind.exitDate);
+                const hasAvailCredit =
+                  getAvailablePlatformCredit(
+                    bind.platformType,
+                    bind.platformAccount,
+                    bind.currency
+                  ) > 0;
+
+                return (
+                  <View
+                    key={bind.id}
+                    style={[
+                      styles.exitedBindItem,
+                      isVoided && styles.exitedBindItemVoided,
+                    ]}
+                  >
+                    <View style={styles.customerTopLine}>
+                      <View style={styles.customerNameLine}>
+                        <Image
+                          source={prodM.logo}
+                          style={[
+                            styles.miniSummaryLogo,
+                            { width: 14, height: 14 },
+                            isVoided && { opacity: 0.45 },
+                          ]}
+                          resizeMode="contain"
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.customerName,
+                            isVoided && styles.exitedVoidedText,
+                          ]}
+                        >
+                          {bind.accountAlias || bind.accountEmail}
+                        </Text>
+                        <Text style={styles.exitedTierChip}>{bind.tier}</Text>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.custUrgencyPill,
+                          {
+                            backgroundColor: isVoided ? '#F1F5F9' : '#FEF3C7',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.custUrgencyText,
+                            { color: isVoided ? '#64748B' : '#B45309' },
+                          ]}
+                        >
+                          {isVoided ? '已作废' : `绑定中·${elapsed.shortLabel}`}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.exitedRouteRow}>
+                      <Image
+                        source={pm.logo}
+                        style={styles.miniSummaryLogo}
+                        resizeMode="contain"
+                      />
+                      <Text numberOfLines={1} style={styles.exitedRouteText}>
+                        {bind.platformAccount}
+                      </Text>
+                      <Ionicons
+                        name="arrow-forward"
+                        size={10}
+                        color={THEME.textMuted}
+                      />
+                      <Image
+                        source={chM.logo}
+                        style={styles.miniSummaryLogo}
+                        resizeMode="contain"
+                      />
+                      <Text numberOfLines={1} style={styles.exitedChannelName}>
+                        {chM.label}
+                      </Text>
+                    </View>
+
+                    <View style={styles.customerBottomLine}>
+                      <Text numberOfLines={1} style={styles.customerMetaText}>
+                        退出日 {bind.exitDate}
+                        {bind.accountAlias ? ` · ${bind.accountEmail}` : ''}
+                      </Text>
+
+                      <View style={styles.customerActionBtns}>
+                        {!isVoided ? (
+                          <>
+                            {onReopenFromBinding && (
+                              <Pressable
+                                hitSlop={5}
+                                onPress={() => {
+                                  triggerSelectionHaptic();
+                                  onReopenFromBinding({
+                                    product: bind.product,
+                                    platformType: bind.platformType,
+                                    platformAccount: bind.platformAccount,
+                                    subscriptionChannel:
+                                      bind.subscriptionChannel,
+                                    accountEmail: bind.accountEmail,
+                                    alias: bind.accountAlias,
+                                    tier: bind.tier,
+                                    price: bind.price,
+                                    currency: bind.currency,
+                                    reopenBindingId: bind.id,
+                                    preferUsePlatformCredit: hasAvailCredit,
+                                  });
+                                }}
+                                style={styles.plusMonthChip}
+                              >
+                                <Text style={styles.plusMonthText}>
+                                  原路重开
+                                </Text>
+                              </Pressable>
+                            )}
+                            <Pressable
+                              hitSlop={5}
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                setPlatformChannelBindingStatus(
+                                  bind.id,
+                                  'voided'
+                                );
+                              }}
+                              style={styles.exitedVoidBtn}
+                            >
+                              <Text style={styles.exitedVoidBtnText}>
+                                设作废
+                              </Text>
+                            </Pressable>
+                          </>
+                        ) : (
+                          <>
+                            <Pressable
+                              hitSlop={5}
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                setPlatformChannelBindingStatus(
+                                  bind.id,
+                                  'active'
+                                );
+                              }}
+                              style={styles.transferChip}
+                            >
+                              <Text style={styles.transferChipText}>恢复</Text>
+                            </Pressable>
+                            <Pressable
+                              hitSlop={5}
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                deletePlatformChannelBinding(bind.id);
+                              }}
+                              style={styles.exitedDeleteBtn}
+                            >
+                              <Text style={styles.exitedDeleteBtnText}>
+                                删除
+                              </Text>
+                            </Pressable>
+                          </>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          </AnimatedCollapsible>
+        </View>
+      )}
     </View>
   );
 };
@@ -1395,5 +1634,116 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
     color: '#0F766E',
+  },
+  exitedBindSectionCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    overflow: 'hidden',
+  },
+  exitedBindHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    backgroundColor: '#FFFBEB',
+  },
+  exitedBindTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
+  },
+  exitedBindIconBox: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exitedBindTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  exitedBindSub: {
+    fontSize: 10.5,
+    color: '#B45309',
+    marginTop: 1,
+  },
+  exitedBindRows: {
+    padding: 10,
+    gap: 7,
+  },
+  exitedBindItem: {
+    backgroundColor: '#FAFBFD',
+    borderRadius: 11,
+    paddingHorizontal: 10,
+    paddingVertical: 8.5,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 5,
+  },
+  exitedBindItemVoided: {
+    backgroundColor: '#F8FAFC',
+    borderStyle: 'dashed',
+  },
+  exitedVoidedText: {
+    color: '#94A3B8',
+    textDecorationLine: 'line-through',
+  },
+  exitedTierChip: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#475569',
+    backgroundColor: '#E2E8F0',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  exitedRouteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+  },
+  exitedRouteText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: THEME.textPrimary,
+    flexShrink: 1,
+  },
+  exitedChannelName: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#4F46E5',
+  },
+  exitedVoidBtn: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  exitedVoidBtnText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  exitedDeleteBtn: {
+    backgroundColor: '#FFF1F2',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  exitedDeleteBtnText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: THEME.danger,
   },
 });

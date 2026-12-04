@@ -33,12 +33,14 @@ import {
   CurrencyCode,
   FlowAccessMode,
   PaymentPlatform,
+  PlatformChannelBindingRecord,
   SubscriptionChannel,
 } from '../types/models';
 import {
   addMonthsToDateString,
   createDefaultServicesForProduct,
   formatMoney,
+  getElapsedDaysSinceExit,
   inferInitialCycleStartDate,
   isValidDateString,
   toDateString,
@@ -76,6 +78,8 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     deleteAccount,
     deletePlatformAccount,
     getAvailablePlatformCredit,
+    platformChannelBindings,
+    setPlatformChannelBindingStatus,
     platformSummaries,
     currencySettings,
   } = useWorkbench();
@@ -105,6 +109,9 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   const [recordInitialExpense, setRecordInitialExpense] = useState(true);
   const [usePlatformCredit, setUsePlatformCredit] = useState(false);
   const [customCreditText, setCustomCreditText] = useState('');
+  const [reopenBindingId, setReopenBindingId] = useState<string | undefined>(
+    undefined
+  );
 
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -166,37 +173,57 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setRecordInitialExpense(false);
       setUsePlatformCredit(false);
       setCustomCreditText('');
+      setReopenBindingId(undefined);
     } else if (presetDraft) {
-      const defaultCurr: CurrencyCode =
-        presetDraft.platformType === 'google_play' ? 'BOB' : 'TRY';
+      const resolvedCurr: CurrencyCode =
+        presetDraft.currency ??
+        (presetDraft.platformType === 'google_play' ? 'BOB' : 'TRY');
       const defaultTier =
         presetDraft.product === 'gemini' ? 'Ultra 20x' : 'Plus';
+      const resolvedTier = normalizeProductTier(
+        presetDraft.tier ??
+          (presetDraft.platformType === 'google_play' &&
+          presetDraft.product === 'chatgpt'
+            ? 'Pro 20x'
+            : defaultTier),
+        presetDraft.product
+      );
+      const presets = PRODUCT_CATALOG[presetDraft.product].presetTiers;
       const initAvail = presetDraft.platformAccount.trim()
         ? getAvailablePlatformCredit(
             presetDraft.platformType,
             presetDraft.platformAccount,
-            defaultCurr
+            resolvedCurr
           )
         : 0;
+
+      const matchedFloat = getFloatingDefaultAccountPrice({
+        platformType: presetDraft.platformType,
+        currency: resolvedCurr,
+        product: presetDraft.product,
+        tier: resolvedTier,
+      });
+      const initPriceText =
+        presetDraft.price !== undefined &&
+        (matchedFloat === undefined ||
+          Math.abs(presetDraft.price - matchedFloat) >= 0.001)
+          ? String(presetDraft.price)
+          : '';
+
       setProduct(presetDraft.product);
-      setAccountEmail('');
-      setAlias('');
+      setAccountEmail(presetDraft.accountEmail ?? '');
+      setAlias(presetDraft.alias ?? '');
       setPlatformType(presetDraft.platformType);
       setPlatformAccount(presetDraft.platformAccount);
       setPlatformAccountMode(
         presetDraft.platformAccount.trim() ? 'existing' : 'new'
       );
       setChannel(presetDraft.subscriptionChannel);
-      setTier(
-        presetDraft.platformType === 'google_play' &&
-          presetDraft.product === 'chatgpt'
-          ? 'Pro 20x'
-          : defaultTier
-      );
-      setIsCustomTier(false);
-      setPriceText('');
-      setCurrency(defaultCurr);
-      setCurrencyManuallySet(false);
+      setTier(resolvedTier);
+      setIsCustomTier(!presets.includes(resolvedTier));
+      setPriceText(initPriceText);
+      setCurrency(resolvedCurr);
+      setCurrencyManuallySet(Boolean(presetDraft.currency));
       setRenewalDate(addMonthsToDateString(toDateString(new Date()), 1));
       setCarSize(5);
       setFlowMode('family_invite');
@@ -205,6 +232,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         Boolean(presetDraft.preferUsePlatformCredit && initAvail > 0)
       );
       setCustomCreditText('');
+      setReopenBindingId(presetDraft.reopenBindingId);
     } else {
       const initProd: AIProductId =
         productFilter === 'chatgpt' ? 'chatgpt' : 'gemini';
@@ -236,6 +264,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       setRecordInitialExpense(true);
       setUsePlatformCredit(false);
       setCustomCreditText('');
+      setReopenBindingId(undefined);
     }
   }, [visible, editingAccount, presetDraft, productFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -251,7 +280,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     [platformType, currency, product, tier]
   );
 
-  // 统计当前平台 + 对应账号下，8大途径各自已绑数量
+  // 统计当前平台 + 对应账号下，8大途径各自已绑在用数量
   const boundCountByChannel = useMemo(() => {
     const clean = platformAccount.trim().toLowerCase();
     const counts: Record<string, number> = {};
@@ -273,15 +302,118 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     return counts;
   }, [accounts, editingAccount, platformAccount, platformType]);
 
+  // 统计当前平台 + 对应账号下，仍处于「有效(未作废)」状态的已退出历史绑定
+  const activeExitedBindingByChannel = useMemo(() => {
+    const clean = platformAccount.trim().toLowerCase();
+    const map: Record<string, PlatformChannelBindingRecord> = {};
+    if (!clean) return map;
+    for (const b of platformChannelBindings) {
+      if (b.status !== 'active') continue;
+      if (
+        b.platformType === platformType &&
+        b.platformAccount.trim().toLowerCase() === clean
+      ) {
+        const key = `${b.product}::${b.subscriptionChannel}`;
+        if (!map[key] || b.exitDate > map[key].exitDate) {
+          map[key] = b;
+        }
+      }
+    }
+    return map;
+  }, [platformChannelBindings, platformType, platformAccount]);
+
+  const activeExitedBindings = useMemo(
+    () =>
+      platformChannelBindings
+        .filter((b) => b.status === 'active')
+        .sort((a, b) => {
+          const d = b.exitDate.localeCompare(a.exitDate);
+          if (d !== 0) return d;
+          return b.createdAt.localeCompare(a.createdAt);
+        }),
+    [platformChannelBindings]
+  );
+
+  const applyBindingToForm = (b: PlatformChannelBindingRecord) => {
+    triggerSelectionHaptic();
+    const normTier = normalizeProductTier(b.tier, b.product);
+    const presets = PRODUCT_CATALOG[b.product].presetTiers;
+    const matchedFloat = getFloatingDefaultAccountPrice({
+      platformType: b.platformType,
+      currency: b.currency,
+      product: b.product,
+      tier: normTier,
+    });
+    const nextPriceText =
+      matchedFloat !== undefined && Math.abs(b.price - matchedFloat) < 0.001
+        ? ''
+        : String(b.price);
+
+    setReopenBindingId(b.id);
+    setProduct(b.product);
+    setTier(normTier);
+    setIsCustomTier(!presets.includes(normTier));
+    setAccountEmail(b.accountEmail);
+    setAlias(b.accountAlias ?? '');
+    setPlatformType(b.platformType);
+    setPlatformAccount(b.platformAccount);
+    setPlatformAccountMode('existing');
+    setChannel(b.subscriptionChannel);
+    setCurrency(b.currency);
+    setCurrencyManuallySet(true);
+    setPriceText(nextPriceText);
+    setErrorMsg('');
+  };
+
+  const reopenQuickPickOptions = useMemo<DropdownOption<string>[]>(
+    () =>
+      activeExitedBindings.map((b) => {
+        const pm = PLATFORM_CATALOG[b.platformType];
+        const cm = CHANNEL_CATALOG[b.subscriptionChannel];
+        const elapsed = getElapsedDaysSinceExit(b.exitDate);
+        return {
+          value: b.id,
+          label: b.accountAlias
+            ? `${b.accountAlias} (${b.accountEmail})`
+            : b.accountEmail,
+          subtitle: `应走：${pm.shortLabel} (${b.platformAccount}) → ${cm.label} · ${b.exitDate}退出`,
+          searchKeywords: `${b.accountEmail} ${b.accountAlias ?? ''} ${b.platformAccount} ${cm.label}`,
+          logo: cm.logo,
+          badgeText: elapsed.shortLabel,
+          badgeBg: '#FEF3C7',
+          badgeColor: '#B45309',
+        };
+      }),
+    [activeExitedBindings]
+  );
+
+  // 当用户输入某个曾退出的 AI 账号邮箱时，实时反查其历史绑定的平台与途径
+  const matchedBindingByTypedEmail = useMemo(() => {
+    if (editingAccount) return null;
+    const cleanEmail = accountEmail.trim().toLowerCase();
+    if (!cleanEmail) return null;
+    return (
+      activeExitedBindings.find(
+        (b) => b.accountEmail.trim().toLowerCase() === cleanEmail
+      ) ?? null
+    );
+  }, [editingAccount, accountEmail, activeExitedBindings]);
+
   const handleSwitchProduct = (nextProd: AIProductId) => {
     if (editingAccount) return;
     setProduct(nextProd);
     const meta = PRODUCT_CATALOG[nextProd];
-    const freeChannel =
+    const cleanFreeChannel =
+      meta.channels.find(
+        (ch) =>
+          !(boundCountByChannel[`${nextProd}::${ch}`] > 0) &&
+          !activeExitedBindingByChannel[`${nextProd}::${ch}`]
+      ) ??
       meta.channels.find(
         (ch) => !(boundCountByChannel[`${nextProd}::${ch}`] > 0)
-      ) ?? meta.channels[0];
-    setChannel(freeChannel);
+      ) ??
+      meta.channels[0];
+    setChannel(cleanFreeChannel);
     if (nextProd === 'gemini') {
       setTier('Ultra 20x');
     } else {
@@ -438,17 +570,40 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     return productMeta.channels.map((ch) => {
       const cm = CHANNEL_CATALOG[ch];
       const usedCount = boundCountByChannel[`${product}::${ch}`] ?? 0;
+      const oldBind = activeExitedBindingByChannel[`${product}::${ch}`];
+      const elapsed = oldBind ? getElapsedDaysSinceExit(oldBind.exitDate) : null;
+
       return {
         value: ch,
         label: cm.label,
-        subtitle: cm.subtitle,
+        subtitle:
+          usedCount === 0 && oldBind
+            ? `原绑 ${oldBind.accountEmail} (${oldBind.exitDate}退出)`
+            : cm.subtitle,
         logo: cm.logo,
-        badgeText: usedCount > 0 ? `已绑 ${usedCount} 号` : '空闲',
-        badgeBg: usedCount > 0 ? '#EEF2FF' : '#ECFDF5',
-        badgeColor: usedCount > 0 ? '#4F46E5' : '#059669',
+        badgeText:
+          usedCount > 0
+            ? `已绑 ${usedCount} 号`
+            : oldBind && elapsed
+            ? `旧绑·${elapsed.shortLabel}`
+            : '空闲',
+        badgeBg:
+          usedCount > 0 ? '#EEF2FF' : oldBind ? '#FEF3C7' : '#ECFDF5',
+        badgeColor:
+          usedCount > 0 ? '#4F46E5' : oldBind ? '#B45309' : '#059669',
       };
     });
-  }, [productMeta.channels, boundCountByChannel, product]);
+  }, [
+    productMeta.channels,
+    boundCountByChannel,
+    activeExitedBindingByChannel,
+    product,
+  ]);
+
+  const activeBindingOnSelectedChannel = useMemo(
+    () => activeExitedBindingByChannel[`${product}::${channel}`] ?? null,
+    [activeExitedBindingByChannel, product, channel]
+  );
 
   const tierDropdownOptions = useMemo<DropdownOption<string>[]>(() => {
     const list: DropdownOption<string>[] = productMeta.presetTiers.map((t) => ({
@@ -667,6 +822,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       {
         recordInitialExpense: !editingAccount && recordInitialExpense,
         platformCreditUsed: effectiveCreditUsed,
+        reopenBindingId: !editingAccount ? reopenBindingId : undefined,
       }
     );
 
@@ -708,6 +864,29 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         contentContainerStyle={styles.formBody}
         keyboardShouldPersistTaps="handled"
       >
+        {/* 0. 从历史已退出绑定一键原路重开快捷栏 */}
+        {!editingAccount && reopenQuickPickOptions.length > 0 && (
+          <DropdownSelect<string>
+            compact
+            searchable
+            searchPlaceholder="搜原AI账号 / 别名 / 平台号 / 途径..."
+            value={reopenBindingId ?? ''}
+            options={reopenQuickPickOptions}
+            customTriggerLabel={
+              reopenBindingId
+                ? '已带入历史绑定（原平台+原途径已自动对准）'
+                : `从历史退出绑定原路重开（${reopenQuickPickOptions.length}条有效）`
+            }
+            menuTitle="选择曾退出的 AI 账号自动对准原扣款平台与订阅途径"
+            minMenuWidth={305}
+            accentColor="#4F46E5"
+            onChange={(bid) => {
+              const hit = activeExitedBindings.find((x) => x.id === bid);
+              if (hit) applyBindingToForm(hit);
+            }}
+          />
+        )}
+
         {/* 1. AI 产品 + 产品类别 */}
         <View style={styles.twoCols}>
           <View style={[styles.fieldGroup, { flex: 1.05 }]}>
@@ -765,7 +944,10 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
             <Text style={styles.label}>AI 登录账号 *</Text>
             <TextInput
               value={accountEmail}
-              onChangeText={setAccountEmail}
+              onChangeText={(txt) => {
+                setAccountEmail(txt);
+                setReopenBindingId(undefined);
+              }}
               placeholder="如 gemini02@gmail.com"
               placeholderTextColor={THEME.textMuted}
               autoCapitalize="none"
@@ -784,6 +966,57 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
             />
           </View>
         </View>
+
+        {/* 输入旧 AI 账号时自动提示其原绑定的平台与途径 */}
+        {!editingAccount && matchedBindingByTypedEmail ? (
+          matchedBindingByTypedEmail.platformType !== platformType ||
+          matchedBindingByTypedEmail.platformAccount.trim().toLowerCase() !==
+            platformAccount.trim().toLowerCase() ||
+          matchedBindingByTypedEmail.subscriptionChannel !== channel ? (
+            <View style={styles.reopenMatchCard}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.reopenMatchTitle}>
+                  该账号曾绑定于：
+                  {PLATFORM_CATALOG[matchedBindingByTypedEmail.platformType].shortLabel} ·{' '}
+                  {matchedBindingByTypedEmail.platformAccount} →{' '}
+                  {CHANNEL_CATALOG[matchedBindingByTypedEmail.subscriptionChannel].label}
+                </Text>
+                <Text style={styles.reopenMatchSub}>
+                  {getElapsedDaysSinceExit(matchedBindingByTypedEmail.exitDate).fullLabel}，重开建议走原平台与原途径
+                </Text>
+              </View>
+              <View style={styles.reopenMatchBtns}>
+                <Pressable
+                  onPress={() => applyBindingToForm(matchedBindingByTypedEmail)}
+                  style={styles.reopenAlignBtn}
+                >
+                  <Text style={styles.reopenAlignBtnText}>切回原路由</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    setPlatformChannelBindingStatus(
+                      matchedBindingByTypedEmail.id,
+                      'voided'
+                    );
+                  }}
+                  style={styles.voidMiniBtn}
+                >
+                  <Text style={styles.voidMiniBtnText}>设作废</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <View style={styles.reopenAlignedStrip}>
+              <Ionicons name="checkmark-circle" size={14} color="#059669" />
+              <Text style={styles.reopenAlignedText}>
+                已对准该账号原退出绑定（
+                {getElapsedDaysSinceExit(matchedBindingByTypedEmail.exitDate).fullLabel}
+                ），保存后自动转回在用状态
+              </Text>
+            </View>
+          )
+        ) : null}
 
         {/* 3. 充值平台 + 对应平台账号（带下拉删除与内联删除能力） */}
         <View style={styles.platformCardBox}>
@@ -1027,6 +1260,64 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
               accentColor={productMeta.accent}
               onChange={(nextCh) => setChannel(nextCh)}
             />
+
+            {/* 当所选途径存在尚未作废的旧 AI 账号历史绑定时，提醒绑定占用并提供一键原号重开或设作废 */}
+            {!editingAccount &&
+              activeBindingOnSelectedChannel &&
+              accountEmail.trim().toLowerCase() !==
+                activeBindingOnSelectedChannel.accountEmail
+                  .trim()
+                  .toLowerCase() && (
+                <View style={styles.channelOldBindAlert}>
+                  <View style={styles.channelOldBindTop}>
+                    <Ionicons
+                      name="alert-circle-outline"
+                      size={14}
+                      color="#B45309"
+                    />
+                    <Text style={styles.channelOldBindTitle}>
+                      该途径仍有旧绑定：
+                      {activeBindingOnSelectedChannel.accountAlias
+                        ? `${activeBindingOnSelectedChannel.accountAlias} (${activeBindingOnSelectedChannel.accountEmail})`
+                        : activeBindingOnSelectedChannel.accountEmail}
+                    </Text>
+                  </View>
+                  <Text style={styles.channelOldBindSub}>
+                    {
+                      getElapsedDaysSinceExit(
+                        activeBindingOnSelectedChannel.exitDate
+                      ).fullLabel
+                    }
+                    。若绑定仍在，新号可能无法通过此途径订阅。
+                  </Text>
+                  <View style={styles.channelOldBindActions}>
+                    <Pressable
+                      onPress={() =>
+                        applyBindingToForm(activeBindingOnSelectedChannel)
+                      }
+                      style={styles.channelUseOldBtn}
+                    >
+                      <Text style={styles.channelUseOldBtnText}>
+                        带入原AI号重开
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setPlatformChannelBindingStatus(
+                          activeBindingOnSelectedChannel.id,
+                          'voided'
+                        );
+                      }}
+                      style={styles.channelVoidBtn}
+                    >
+                      <Text style={styles.channelVoidBtnText}>
+                        手动设此绑定作废
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )}
           </View>
         </View>
 
@@ -1721,6 +2012,122 @@ const styles = StyleSheet.create({
   deleteBtnText: {
     color: THEME.danger,
     fontSize: 13,
+    fontWeight: '700',
+  },
+  reopenMatchCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  reopenMatchTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#3730A3',
+  },
+  reopenMatchSub: {
+    fontSize: 10.5,
+    color: '#4338CA',
+  },
+  reopenMatchBtns: {
+    alignItems: 'flex-end',
+    gap: 5,
+  },
+  reopenAlignBtn: {
+    backgroundColor: '#4F46E5',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+  },
+  reopenAlignBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  voidMiniBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  voidMiniBtnText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: THEME.textSecondary,
+  },
+  reopenAlignedStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  reopenAlignedText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#065F46',
+  },
+  channelOldBindAlert: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 11,
+    padding: 10,
+    gap: 5,
+    marginTop: 3,
+  },
+  channelOldBindTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  channelOldBindTitle: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  channelOldBindSub: {
+    fontSize: 11,
+    color: '#B45309',
+    lineHeight: 15.5,
+  },
+  channelOldBindActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  channelUseOldBtn: {
+    backgroundColor: '#D97706',
+    paddingHorizontal: 9,
+    paddingVertical: 5.5,
+    borderRadius: 7,
+  },
+  channelUseOldBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  channelVoidBtn: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+  },
+  channelVoidBtnText: {
+    color: '#92400E',
+    fontSize: 11,
     fontWeight: '700',
   },
 });

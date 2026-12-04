@@ -29,6 +29,7 @@ import {
 } from '../types/models';
 import {
   formatMoney,
+  getElapsedDaysSinceExit,
   isValidDateString,
   parseDateString,
   toDateString,
@@ -69,6 +70,8 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
     toggleDisplayCurrency,
     addManualPlatformRefund,
     deletePlatformBalanceRecord,
+    setPlatformChannelBindingStatus,
+    deletePlatformChannelBinding,
   } = useWorkbench();
 
   const [manualOpen, setManualOpen] = useState(false);
@@ -151,6 +154,8 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
     [boundAccounts]
   );
 
+  const exitedBindings = platSummary?.exitedBindings ?? [];
+
   const newChannelOptions = useMemo<DropdownOption<string>[]>(
     () =>
       ALL_PLATFORM_CHANNELS.map((slot) => {
@@ -158,18 +163,35 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
           (a) =>
             a.product === slot.product && a.subscriptionChannel === slot.channel
         ).length;
+        const oldBind = exitedBindings.find(
+          (b) =>
+            b.status === 'active' &&
+            b.product === slot.product &&
+            b.subscriptionChannel === slot.channel
+        );
+        const elapsed = oldBind
+          ? getElapsedDaysSinceExit(oldBind.exitDate)
+          : null;
         const ch = CHANNEL_CATALOG[slot.channel];
         return {
           value: `${slot.product}::${slot.channel}`,
           label: ch.label,
-          subtitle: ch.subtitle,
+          subtitle:
+            count === 0 && oldBind
+              ? `原绑 ${oldBind.accountEmail} (${oldBind.exitDate}退出)`
+              : ch.subtitle,
           logo: ch.logo,
-          badgeText: count > 0 ? `已开${count}号` : '空闲可开',
-          badgeBg: count > 0 ? '#EEF2FF' : '#ECFDF5',
-          badgeColor: count > 0 ? '#4F46E5' : '#059669',
+          badgeText:
+            count > 0
+              ? `已开${count}号`
+              : oldBind && elapsed
+              ? `旧绑·${elapsed.shortLabel}`
+              : '空闲可开',
+          badgeBg: count > 0 ? '#EEF2FF' : oldBind ? '#FEF3C7' : '#ECFDF5',
+          badgeColor: count > 0 ? '#4F46E5' : oldBind ? '#B45309' : '#059669',
         };
       }),
-    [boundAccounts]
+    [boundAccounts, exitedBindings]
   );
 
   const currencyOptions = useMemo<DropdownOption<CurrencyCode>[]>(
@@ -448,6 +470,153 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
             </View>
           )}
         </View>
+
+        {/* 2.5 该平台历史退出「AI号 + 途径」绑定记录 */}
+        {exitedBindings.length > 0 && (
+          <View style={styles.recordsSection}>
+            <Text style={styles.sectionTitle}>
+              该平台历史退出绑定留存 (有效{' '}
+              {exitedBindings.filter((b) => b.status === 'active').length} / 共{' '}
+              {exitedBindings.length})
+            </Text>
+            <View style={styles.recordsStack}>
+              {exitedBindings.map((bind) => {
+                const isVoided = bind.status === 'voided';
+                const chMeta = getChannelMeta(
+                  bind.subscriptionChannel,
+                  bind.product
+                );
+                const elapsed = getElapsedDaysSinceExit(bind.exitDate);
+                return (
+                  <View
+                    key={bind.id}
+                    style={[
+                      styles.recordRow,
+                      isVoided && styles.voidedRecordRow,
+                    ]}
+                  >
+                    <Image
+                      source={chMeta.logo}
+                      style={[
+                        styles.bindChLogo,
+                        isVoided && { opacity: 0.45 },
+                      ]}
+                      resizeMode="contain"
+                    />
+                    <View style={styles.recTextCol}>
+                      <View style={styles.recTopLine}>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.recTitle,
+                            isVoided && styles.voidedTitleText,
+                          ]}
+                        >
+                          {bind.accountAlias || bind.accountEmail}
+                        </Text>
+                        <View
+                          style={[
+                            styles.recTypePill,
+                            isVoided ? styles.pillVoid : styles.pillBindActive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.recTypePillText,
+                              { color: isVoided ? '#64748B' : '#92400E' },
+                            ]}
+                          >
+                            {isVoided
+                              ? '已作废'
+                              : `绑定中·${elapsed.shortLabel}`}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text numberOfLines={1} style={styles.recSub}>
+                        {bind.exitDate}退出 · {chMeta.label}
+                        {bind.accountAlias ? ` · ${bind.accountEmail}` : ''}
+                      </Text>
+                    </View>
+
+                    <View style={styles.bindRightBtns}>
+                      {!isVoided ? (
+                        <>
+                          {onRequestCreateAccountWithCredit && (
+                            <Pressable
+                              hitSlop={5}
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                onClose();
+                                setTimeout(() => {
+                                  onRequestCreateAccountWithCredit({
+                                    product: bind.product,
+                                    platformType: bind.platformType,
+                                    platformAccount: bind.platformAccount,
+                                    subscriptionChannel:
+                                      bind.subscriptionChannel,
+                                    accountEmail: bind.accountEmail,
+                                    alias: bind.accountAlias,
+                                    tier: bind.tier,
+                                    price: bind.price,
+                                    currency: bind.currency,
+                                    reopenBindingId: bind.id,
+                                    preferUsePlatformCredit: hasAvailable,
+                                  });
+                                }, 210);
+                              }}
+                              style={styles.bindReopenBtn}
+                            >
+                              <Text style={styles.bindReopenBtnText}>
+                                原路重开
+                              </Text>
+                            </Pressable>
+                          )}
+                          <Pressable
+                            hitSlop={5}
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              setPlatformChannelBindingStatus(
+                                bind.id,
+                                'voided'
+                              );
+                            }}
+                            style={styles.bindVoidBtn}
+                          >
+                            <Text style={styles.bindVoidBtnText}>设作废</Text>
+                          </Pressable>
+                        </>
+                      ) : (
+                        <>
+                          <Pressable
+                            hitSlop={5}
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              setPlatformChannelBindingStatus(
+                                bind.id,
+                                'active'
+                              );
+                            }}
+                          >
+                            <Text style={styles.restoreLink}>恢复</Text>
+                          </Pressable>
+                          <Pressable
+                            hitSlop={5}
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              deletePlatformChannelBinding(bind.id);
+                            }}
+                          >
+                            <Text style={styles.delRecordLink}>删除</Text>
+                          </Pressable>
+                        </>
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        )}
 
         {/* 3. 退回与转充抵扣历史明细 */}
         <View style={styles.recordsSection}>
@@ -825,5 +994,60 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
     color: THEME.danger,
+  },
+  voidedRecordRow: {
+    backgroundColor: '#F8FAFC',
+    borderStyle: 'dashed',
+  },
+  voidedTitleText: {
+    color: '#94A3B8',
+    textDecorationLine: 'line-through',
+  },
+  bindChLogo: {
+    width: 20,
+    height: 20,
+    borderRadius: 5,
+  },
+  pillBindActive: {
+    backgroundColor: '#FEF3C7',
+  },
+  pillVoid: {
+    backgroundColor: '#F1F5F9',
+  },
+  bindRightBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  bindReopenBtn: {
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 6.5,
+    paddingVertical: 3.5,
+    borderRadius: 6,
+  },
+  bindReopenBtnText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#4F46E5',
+  },
+  bindVoidBtn: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 6,
+    paddingVertical: 3.5,
+    borderRadius: 6,
+  },
+  bindVoidBtnText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  restoreLink: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#475569',
   },
 });

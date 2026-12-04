@@ -490,6 +490,11 @@ export const WorkbenchScreen: React.FC = () => {
                 }}
                 onRenewAccountWithCheck={handleRenewAccountWithCheck}
                 onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
+                onReopenFromBinding={(preset) => {
+                  setEditingAccount(null);
+                  setPresetAccountDraft(preset);
+                  setAccountModalOpen(true);
+                }}
                 onInspectPlatformBalance={(platformType, platformAccount) =>
                   setPlatformBalanceTarget({ platformType, platformAccount })
                 }

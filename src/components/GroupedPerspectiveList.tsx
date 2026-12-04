@@ -30,6 +30,7 @@ import {
   AIProductId,
   CustomerSubscription,
   PaymentPlatform,
+  PlatformChannelBindingRecord,
   ServiceType,
   ViewPerspective,
 } from '../types/models';
@@ -43,6 +44,7 @@ import {
   formatMultiCurrencyTotals,
   getCustomerUsedTimeInfo,
   getEffectiveCustomerRenewalDate,
+  getElapsedDaysSinceExit,
   getRenewalStatus,
   isAccountBoundService,
   parseDateString,
@@ -80,6 +82,7 @@ interface PerspectiveGroupBucket {
     platformAccount: string;
     canDelete: boolean;
     balances: PlatformCurrencyBalance[];
+    exitedBindings: PlatformChannelBindingRecord[];
   };
   serviceRefs?: { account: AIAccount; service: AccountServiceSlot }[];
   customers: CustomerItemWithRef[];
@@ -141,6 +144,8 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
     currencySettings,
     toggleDisplayCurrency,
     quickRenewCustomer,
+    setPlatformChannelBindingStatus,
+    deletePlatformChannelBinding,
   } = useWorkbench();
 
   const buckets = useMemo<PerspectiveGroupBucket[]>(() => {
@@ -302,6 +307,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
           platformAccount: entry.platformAccount,
           canDelete: Boolean(entry.platformAccount),
           balances: matchedSummary?.balances ?? [],
+          exitedBindings: matchedSummary?.exitedBindings ?? [],
         },
         customers: sortCustomersByRenewal(custs),
       };
@@ -379,15 +385,34 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                     a.product === slot.product &&
                     a.subscriptionChannel === slot.channel
                 ).length;
+                const oldBind = bucket.platformInfo!.exitedBindings.find(
+                  (b) =>
+                    b.status === 'active' &&
+                    b.product === slot.product &&
+                    b.subscriptionChannel === slot.channel
+                );
+                const elapsed = oldBind
+                  ? getElapsedDaysSinceExit(oldBind.exitDate)
+                  : null;
                 const chMeta = CHANNEL_CATALOG[slot.channel];
                 return {
                   value: `${slot.product}::${slot.channel}`,
                   label: chMeta.label,
-                  subtitle: chMeta.subtitle,
+                  subtitle:
+                    count === 0 && oldBind
+                      ? `原绑 ${oldBind.accountEmail} (${oldBind.exitDate}退出)`
+                      : chMeta.subtitle,
                   logo: chMeta.logo,
-                  badgeText: count > 0 ? `已开 ${count} 号` : '空闲可开',
-                  badgeBg: count > 0 ? '#EEF2FF' : '#ECFDF5',
-                  badgeColor: count > 0 ? '#4F46E5' : '#059669',
+                  badgeText:
+                    count > 0
+                      ? `已开 ${count} 号`
+                      : oldBind && elapsed
+                      ? `旧绑·${elapsed.shortLabel}`
+                      : '空闲可开',
+                  badgeBg:
+                    count > 0 ? '#EEF2FF' : oldBind ? '#FEF3C7' : '#ECFDF5',
+                  badgeColor:
+                    count > 0 ? '#4F46E5' : oldBind ? '#B45309' : '#059669',
                 };
               })
             : [];
@@ -937,6 +962,202 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                       </View>
                     )}
                   </View>
+
+                  {/* 轨道一补充（按平台号专属）：已退出 AI 账号与途径历史绑定留存 */}
+                  {bucket.platformInfo &&
+                    bucket.platformInfo.exitedBindings.length > 0 && (
+                      <View style={styles.sectionBox}>
+                        <View style={styles.sectionTitleRow}>
+                          <Ionicons
+                            name="link-outline"
+                            size={13.5}
+                            color="#B45309"
+                          />
+                          <Text style={styles.sectionTitle}>
+                            历史退出绑定留存 (有效{' '}
+                            {
+                              bucket.platformInfo.exitedBindings.filter(
+                                (b) => b.status === 'active'
+                              ).length
+                            }{' '}
+                            / 共 {bucket.platformInfo.exitedBindings.length})
+                          </Text>
+                        </View>
+
+                        <View style={styles.rowsGap}>
+                          {bucket.platformInfo.exitedBindings.map((bind) => {
+                            const isVoided = bind.status === 'voided';
+                            const chMeta = getChannelMeta(
+                              bind.subscriptionChannel,
+                              bind.product
+                            );
+                            const elapsed = getElapsedDaysSinceExit(
+                              bind.exitDate
+                            );
+                            const hasPlatAvail =
+                              bucket.platformInfo!.balances.some(
+                                (x) =>
+                                  x.currency === bind.currency &&
+                                  x.available > 0
+                              );
+
+                            return (
+                              <View
+                                key={bind.id}
+                                style={[
+                                  styles.timelineRow,
+                                  isVoided && styles.voidedBindingRow,
+                                ]}
+                              >
+                                <View style={styles.rowTopLine}>
+                                  <View style={styles.rowTitleLine}>
+                                    <Image
+                                      source={chMeta.logo}
+                                      style={[
+                                        styles.rowChannelLogo,
+                                        isVoided && { opacity: 0.45 },
+                                      ]}
+                                      resizeMode="contain"
+                                    />
+                                    <Text
+                                      numberOfLines={1}
+                                      style={[
+                                        styles.rowMainText,
+                                        isVoided && styles.voidedMainText,
+                                      ]}
+                                    >
+                                      {bind.accountAlias || bind.accountEmail}
+                                    </Text>
+                                    <Text style={styles.rowTierPill}>
+                                      {bind.tier}
+                                    </Text>
+                                  </View>
+
+                                  <View
+                                    style={[
+                                      styles.statusChip,
+                                      isVoided
+                                        ? styles.bindVoidPill
+                                        : styles.bindActivePill,
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.statusChipText,
+                                        {
+                                          color: isVoided
+                                            ? '#64748B'
+                                            : '#B45309',
+                                        },
+                                      ]}
+                                    >
+                                      {isVoided
+                                        ? '已作废'
+                                        : `绑定中·${elapsed.shortLabel}`}
+                                    </Text>
+                                  </View>
+                                </View>
+
+                                <View style={styles.rowBottomLine}>
+                                  <Text
+                                    numberOfLines={1}
+                                    style={styles.rowSubText}
+                                  >
+                                    {bind.exitDate}退出 · {chMeta.label}
+                                    {bind.accountAlias
+                                      ? ` · ${bind.accountEmail}`
+                                      : ''}
+                                  </Text>
+
+                                  <View style={styles.rowActionBtns}>
+                                    {!isVoided ? (
+                                      <>
+                                        <Pressable
+                                          hitSlop={5}
+                                          onPress={() => {
+                                            triggerSelectionHaptic();
+                                            onCreateAccountWithPreset({
+                                              product: bind.product,
+                                              platformType: bind.platformType,
+                                              platformAccount:
+                                                bind.platformAccount,
+                                              subscriptionChannel:
+                                                bind.subscriptionChannel,
+                                              accountEmail: bind.accountEmail,
+                                              alias: bind.accountAlias,
+                                              tier: bind.tier,
+                                              price: bind.price,
+                                              currency: bind.currency,
+                                              reopenBindingId: bind.id,
+                                              preferUsePlatformCredit:
+                                                hasPlatAvail,
+                                            });
+                                          }}
+                                          style={styles.reopenMiniBtn}
+                                        >
+                                          <Text style={styles.reopenMiniText}>
+                                            原路重开
+                                          </Text>
+                                        </Pressable>
+                                        <Pressable
+                                          hitSlop={5}
+                                          onPress={() => {
+                                            triggerSelectionHaptic();
+                                            setPlatformChannelBindingStatus(
+                                              bind.id,
+                                              'voided'
+                                            );
+                                          }}
+                                          style={styles.voidBindMiniBtn}
+                                        >
+                                          <Text style={styles.voidBindMiniText}>
+                                            设作废
+                                          </Text>
+                                        </Pressable>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Pressable
+                                          hitSlop={5}
+                                          onPress={() => {
+                                            triggerSelectionHaptic();
+                                            setPlatformChannelBindingStatus(
+                                              bind.id,
+                                              'active'
+                                            );
+                                          }}
+                                          style={styles.restoreBindMiniBtn}
+                                        >
+                                          <Text
+                                            style={styles.restoreBindMiniText}
+                                          >
+                                            恢复
+                                          </Text>
+                                        </Pressable>
+                                        <Pressable
+                                          hitSlop={5}
+                                          onPress={() => {
+                                            triggerSelectionHaptic();
+                                            deletePlatformChannelBinding(
+                                              bind.id
+                                            );
+                                          }}
+                                          style={styles.delBindMiniBtn}
+                                        >
+                                          <Text style={styles.delBindMiniText}>
+                                            删除
+                                          </Text>
+                                        </Pressable>
+                                      </>
+                                    )}
+                                  </View>
+                                </View>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    )}
 
                   {/* 轨道二：客户/客户群续费与剩余时间 */}
                   <View style={styles.sectionBox}>
@@ -1578,5 +1799,67 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
     color: '#0F766E',
+  },
+  voidedBindingRow: {
+    backgroundColor: '#F8FAFC',
+    borderStyle: 'dashed',
+  },
+  voidedMainText: {
+    color: '#94A3B8',
+    textDecorationLine: 'line-through',
+  },
+  bindActivePill: {
+    backgroundColor: '#FEF3C7',
+  },
+  bindVoidPill: {
+    backgroundColor: '#F1F5F9',
+  },
+  reopenMiniBtn: {
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 6.5,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  reopenMiniText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#4F46E5',
+  },
+  voidBindMiniBtn: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  voidBindMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  restoreBindMiniBtn: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  restoreBindMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  delBindMiniBtn: {
+    backgroundColor: '#FFF1F2',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  delBindMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: THEME.danger,
   },
 });

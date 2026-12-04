@@ -39,6 +39,8 @@ import {
   MainTabId,
   PaymentPlatform,
   PlatformBalanceRecord,
+  PlatformBindingStatus,
+  PlatformChannelBindingRecord,
   ProductFilter,
   SavedPlatformAccount,
   ServiceType,
@@ -96,6 +98,7 @@ export interface PlatformAccountSummary {
   boundChannels: SubscriptionChannel[];
   accountCount: number;
   balances: PlatformCurrencyBalance[];
+  exitedBindings: PlatformChannelBindingRecord[];
 }
 
 export interface OffboardCustomerParams {
@@ -229,6 +232,7 @@ interface WorkbenchContextValue {
   accounts: AIAccount[];
   savedPlatformAccounts: SavedPlatformAccount[];
   platformBalanceRecords: PlatformBalanceRecord[];
+  platformChannelBindings: PlatformChannelBindingRecord[];
   ledgerEntries: LedgerEntry[];
   customerHistory: CustomerHistoryRecord[];
   customerArchives: CustomerArchiveRecord[];
@@ -292,6 +296,11 @@ interface WorkbenchContextValue {
     params: AddManualPlatformRefundParams
   ) => Promise<void>;
   deletePlatformBalanceRecord: (recordId: string) => Promise<void>;
+  setPlatformChannelBindingStatus: (
+    bindingId: string,
+    status: PlatformBindingStatus
+  ) => Promise<void>;
+  deletePlatformChannelBinding: (bindingId: string) => Promise<void>;
 
   upsertAccount: (
     draft: Omit<AIAccount, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
@@ -299,6 +308,7 @@ interface WorkbenchContextValue {
       recordInitialExpense?: boolean;
       initialExpenseDate?: string;
       platformCreditUsed?: number;
+      reopenBindingId?: string;
     }
   ) => Promise<void>;
   deleteAccount: (
@@ -486,6 +496,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
   const [platformBalanceRecords, setPlatformBalanceRecords] = useState<
     PlatformBalanceRecord[]
   >([]);
+  const [platformChannelBindings, setPlatformChannelBindings] = useState<
+    PlatformChannelBindingRecord[]
+  >([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
   const [customerHistory, setCustomerHistory] = useState<
     CustomerHistoryRecord[]
@@ -531,6 +544,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         loadedLedger,
         loadedHistory,
         loadedPlatformBalances,
+        loadedChannelBindings,
         loadedSession,
         loadedConfig,
       ] = await Promise.all([
@@ -539,6 +553,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         storageRepository.loadLedgerEntries(),
         storageRepository.loadCustomerHistory(),
         storageRepository.loadPlatformBalanceRecords(),
+        storageRepository.loadPlatformChannelBindings(),
         storageRepository.loadCloudSession(),
         storageRepository.loadCloudConfig(),
       ]);
@@ -554,6 +569,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       setAccounts(loadedAccounts);
       setSavedPlatformAccounts(loadedPlatforms);
       setPlatformBalanceRecords(loadedPlatformBalances);
+      setPlatformChannelBindings(loadedChannelBindings);
       setCurrencySettings(loadedCurrency);
       setLedgerEntries(loadedLedger);
       setCustomerHistory(loadedHistory);
@@ -652,6 +668,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       nextPlatforms?: SavedPlatformAccount[];
       nextArchives?: CustomerArchiveRecord[];
       nextPlatformBalances?: PlatformBalanceRecord[];
+      nextChannelBindings?: PlatformChannelBindingRecord[];
     }) => {
       if (
         cloudSession &&
@@ -670,6 +687,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             customerArchives: snapshot.nextArchives ?? customerArchives,
             platformBalanceRecords:
               snapshot.nextPlatformBalances ?? platformBalanceRecords,
+            platformChannelBindings:
+              snapshot.nextChannelBindings ?? platformChannelBindings,
           })
           .then(({ syncedAt }) => {
             const updated = { ...cloudSession, lastSyncedAt: syncedAt };
@@ -688,6 +707,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       savedPlatformAccounts,
       customerArchives,
       platformBalanceRecords,
+      platformChannelBindings,
     ]
   );
 
@@ -700,6 +720,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         nextHistory?: CustomerHistoryRecord[];
         nextArchives?: CustomerArchiveRecord[];
         nextPlatformBalances?: PlatformBalanceRecord[];
+        nextChannelBindings?: PlatformChannelBindingRecord[];
       }
     ) => {
       setAccounts(nextAccounts);
@@ -730,6 +751,14 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           )
         );
       }
+      if (extra?.nextChannelBindings) {
+        setPlatformChannelBindings(extra.nextChannelBindings);
+        tasks.push(
+          storageRepository.savePlatformChannelBindings(
+            extra.nextChannelBindings
+          )
+        );
+      }
       await Promise.all(tasks);
       triggerAutoCloudSync({
         nextAccounts,
@@ -738,6 +767,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         nextHistory: extra?.nextHistory,
         nextArchives: extra?.nextArchives,
         nextPlatformBalances: extra?.nextPlatformBalances,
+        nextChannelBindings: extra?.nextChannelBindings,
       });
     },
     [triggerAutoCloudSync]
@@ -908,6 +938,43 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     [accounts, platformBalanceRecords, triggerAutoCloudSync]
   );
 
+  const setPlatformChannelBindingStatus = useCallback(
+    async (bindingId: string, status: PlatformBindingStatus) => {
+      const nowIso = new Date().toISOString();
+      const nextChannelBindings = platformChannelBindings.map((b) =>
+        b.id === bindingId
+          ? {
+              ...b,
+              status,
+              voidedAt: status === 'voided' ? nowIso : undefined,
+            }
+          : b
+      );
+      setPlatformChannelBindings(nextChannelBindings);
+      await storageRepository.savePlatformChannelBindings(nextChannelBindings);
+      triggerAutoCloudSync({
+        nextAccounts: accounts,
+        nextChannelBindings,
+      });
+    },
+    [accounts, platformChannelBindings, triggerAutoCloudSync]
+  );
+
+  const deletePlatformChannelBinding = useCallback(
+    async (bindingId: string) => {
+      const nextChannelBindings = platformChannelBindings.filter(
+        (b) => b.id !== bindingId
+      );
+      setPlatformChannelBindings(nextChannelBindings);
+      await storageRepository.savePlatformChannelBindings(nextChannelBindings);
+      triggerAutoCloudSync({
+        nextAccounts: accounts,
+        nextChannelBindings,
+      });
+    },
+    [accounts, platformChannelBindings, triggerAutoCloudSync]
+  );
+
   /**
    * 新增/编辑 AI 账号：
    * - 新建时默认立即生成首笔「使用中」成本支出账单（日期默认按到期日往前推1月）
@@ -1060,10 +1127,35 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           updatedAt: nowIso,
         };
 
+        // 若是按历史退出绑定重新开启该 AI 账号，将该条待重开历史绑定自动消纳转回在用状态
+        const cleanEmailLower = draft.accountEmail.trim().toLowerCase();
+        const cleanPlatLower = cleanPlat.toLowerCase();
+        const filteredBindings = platformChannelBindings.filter((b) => {
+          if (options?.reopenBindingId && b.id === options.reopenBindingId) {
+            return false;
+          }
+          if (
+            cleanPlatLower &&
+            b.platformType === draft.platformType &&
+            b.platformAccount.trim().toLowerCase() === cleanPlatLower &&
+            b.product === draft.product &&
+            b.subscriptionChannel === draft.subscriptionChannel &&
+            b.accountEmail.trim().toLowerCase() === cleanEmailLower
+          ) {
+            return false;
+          }
+          return true;
+        });
+        const nextChannelBindings =
+          filteredBindings.length !== platformChannelBindings.length
+            ? filteredBindings
+            : undefined;
+
         await persistAccounts([created, ...accounts], {
           nextPlatforms,
           nextLedger,
           nextPlatformBalances,
+          nextChannelBindings,
         });
       }
     },
@@ -1072,6 +1164,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       savedPlatformAccounts,
       ledgerEntries,
       platformBalanceRecords,
+      platformChannelBindings,
       getAvailablePlatformCredit,
       persistAccounts,
     ]
@@ -1656,6 +1749,41 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         setFocusedGroup(null);
       }
 
+      // 5. 自动记录退出日期及「平台账号 ↔ AI账号 + 订阅途径」历史绑定信息（方便后续判断绑定是否还在或原路重开，支持手动设作废）
+      let nextChannelBindings: PlatformChannelBindingRecord[] | undefined;
+      if (effPlatAccount) {
+        const cleanPlatLower = effPlatAccount.toLowerCase();
+        const cleanEmailLower = targetAcc.accountEmail.trim().toLowerCase();
+        const bindingRec: PlatformChannelBindingRecord = {
+          id: generateId('pbind'),
+          status: 'active',
+          exitDate: params.offboardDate,
+          exitMode: params.mode,
+          platformType: effPlatType,
+          platformAccount: effPlatAccount,
+          product: targetAcc.product,
+          accountEmail: targetAcc.accountEmail.trim(),
+          accountAlias: targetAcc.alias,
+          subscriptionChannel: targetAcc.subscriptionChannel,
+          tier: targetAcc.tier,
+          price: targetAcc.price,
+          currency: targetAcc.currency,
+          refundToPlatformAmount: params.mode === 'early' ? safePlatRefund : 0,
+          createdAt: nowIso,
+        };
+        const dedupedOld = platformChannelBindings.filter(
+          (b) =>
+            !(
+              b.platformType === effPlatType &&
+              b.platformAccount.trim().toLowerCase() === cleanPlatLower &&
+              b.product === targetAcc.product &&
+              b.subscriptionChannel === targetAcc.subscriptionChannel &&
+              b.accountEmail.trim().toLowerCase() === cleanEmailLower
+            )
+        );
+        nextChannelBindings = [bindingRec, ...dedupedOld];
+      }
+
       await persistAccounts(nextAccounts, {
         nextPlatforms,
         nextLedger: workingLedger,
@@ -1664,6 +1792,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             ? [...newHistoryRecords, ...customerHistory]
             : undefined,
         nextPlatformBalances,
+        nextChannelBindings,
       });
     },
     [
@@ -1672,6 +1801,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       customerHistory,
       savedPlatformAccounts,
       platformBalanceRecords,
+      platformChannelBindings,
       focusedGroup,
       persistAccounts,
     ]
@@ -3351,6 +3481,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         platformAccounts: savedPlatformAccounts,
         customerArchives,
         platformBalanceRecords,
+        platformChannelBindings,
       });
       const updatedSession: CloudUserSession = {
         ...cloudSession,
@@ -3370,6 +3501,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     savedPlatformAccounts,
     customerArchives,
     platformBalanceRecords,
+    platformChannelBindings,
     cloudConfig.serverBaseUrl,
     cloudSession,
   ]);
@@ -3414,6 +3546,13 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         setPlatformBalanceRecords(snapshot.platformBalanceRecords);
       }
 
+      if (snapshot.platformChannelBindings) {
+        await storageRepository.savePlatformChannelBindings(
+          snapshot.platformChannelBindings
+        );
+        setPlatformChannelBindings(snapshot.platformChannelBindings);
+      }
+
       if (snapshot.customerArchives) {
         await storageRepository.saveCustomerArchives(snapshot.customerArchives);
         setCustomerArchives(snapshot.customerArchives);
@@ -3449,6 +3588,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     await Promise.all([
       storageRepository.savePlatformAccounts(derivedPlat),
       storageRepository.savePlatformBalanceRecords([]),
+      storageRepository.savePlatformChannelBindings([]),
       storageRepository.saveLedgerEntries([]),
       storageRepository.saveCustomerHistory([]),
       storageRepository.saveCustomerArchives(seededArchives),
@@ -3456,6 +3596,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     setAccounts(seeded);
     setSavedPlatformAccounts(derivedPlat);
     setPlatformBalanceRecords([]);
+    setPlatformChannelBindings([]);
     setLedgerEntries([]);
     setCustomerHistory([]);
     setCustomerArchives(seededArchives);
@@ -3464,6 +3605,26 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const platformSummaries = useMemo<PlatformAccountSummary[]>(() => {
     const map = new Map<string, PlatformAccountSummary>();
+    const getBindingsForPlatform = (
+      platformType: PaymentPlatform,
+      platformAccount: string
+    ) => {
+      const clean = platformAccount.trim().toLowerCase();
+      return platformChannelBindings
+        .filter(
+          (b) =>
+            b.platformType === platformType &&
+            b.platformAccount.trim().toLowerCase() === clean
+        )
+        .sort((a, b) => {
+          if (a.status !== b.status) {
+            return a.status === 'active' ? -1 : 1;
+          }
+          const dDiff = b.exitDate.localeCompare(a.exitDate);
+          if (dDiff !== 0) return dDiff;
+          return b.createdAt.localeCompare(a.createdAt);
+        });
+    };
 
     for (const saved of savedPlatformAccounts) {
       const clean = saved.platformAccount.trim();
@@ -3481,6 +3642,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             saved.platformType,
             clean
           ),
+          exitedBindings: getBindingsForPlatform(saved.platformType, clean),
         });
       }
     }
@@ -3505,11 +3667,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             acc.platformType,
             cleanAcc
           ),
+          exitedBindings: getBindingsForPlatform(acc.platformType, cleanAcc),
         });
       }
     }
 
-    // 若平台余额池中存在尚未在 savedPlatformAccounts 里的历史记录，也纳入汇总以便随时查看与使用
     for (const rec of platformBalanceRecords) {
       const cleanPlat = rec.platformAccount.trim();
       if (!cleanPlat) continue;
@@ -3526,12 +3688,39 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             rec.platformType,
             cleanPlat
           ),
+          exitedBindings: getBindingsForPlatform(rec.platformType, cleanPlat),
+        });
+      }
+    }
+
+    for (const bind of platformChannelBindings) {
+      const cleanPlat = bind.platformAccount.trim();
+      if (!cleanPlat) continue;
+      const key = `${bind.platformType}::${cleanPlat.toLowerCase()}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          platformType: bind.platformType,
+          platformAccount: cleanPlat,
+          boundChannels: [],
+          accountCount: 0,
+          balances: computePlatformCurrencyBalances(
+            platformBalanceRecords,
+            bind.platformType,
+            cleanPlat
+          ),
+          exitedBindings: getBindingsForPlatform(bind.platformType, cleanPlat),
         });
       }
     }
 
     return Array.from(map.values());
-  }, [accounts, savedPlatformAccounts, platformBalanceRecords]);
+  }, [
+    accounts,
+    savedPlatformAccounts,
+    platformBalanceRecords,
+    platformChannelBindings,
+  ]);
 
   const value = useMemo<WorkbenchContextValue>(
     () => ({
@@ -3541,6 +3730,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       accounts,
       savedPlatformAccounts,
       platformBalanceRecords,
+      platformChannelBindings,
       ledgerEntries,
       customerHistory,
       customerArchives,
@@ -3573,6 +3763,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       getAvailablePlatformCredit,
       addManualPlatformRefund,
       deletePlatformBalanceRecord,
+      setPlatformChannelBindingStatus,
+      deletePlatformChannelBinding,
       upsertAccount,
       deleteAccount,
       quickRenewAccount,
@@ -3607,6 +3799,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       accounts,
       savedPlatformAccounts,
       platformBalanceRecords,
+      platformChannelBindings,
       ledgerEntries,
       customerHistory,
       customerArchives,
@@ -3638,6 +3831,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       getAvailablePlatformCredit,
       addManualPlatformRefund,
       deletePlatformBalanceRecord,
+      setPlatformChannelBindingStatus,
+      deletePlatformChannelBinding,
       upsertAccount,
       deleteAccount,
       quickRenewAccount,

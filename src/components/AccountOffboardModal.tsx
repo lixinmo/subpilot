@@ -341,6 +341,7 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
   if (!account) return null;
 
   const prodMeta = PRODUCT_CATALOG[account.product];
+  const chMeta = getChannelMeta(account.subscriptionChannel, account.product);
   const effPlatType = account.platformAccount.trim()
     ? account.platformType
     : fallbackPlatType;
@@ -698,8 +699,16 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
           </>
         ) : (
           <View style={styles.summaryCardGreen}>
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>账号退出记录日期（默认今天）</Text>
+              <DatePickerField
+                value={offboardDate}
+                onChange={handleChangeOffboardDate}
+                accentColor="#059669"
+              />
+            </View>
             <View style={styles.summaryLine}>
-              <Text style={styles.summaryLabel}>账号到期日</Text>
+              <Text style={styles.summaryLabel}>原定到期日</Text>
               <Text style={styles.summaryValue}>{account.renewalDate}</Text>
             </View>
             <View style={styles.summaryLine}>
@@ -718,6 +727,22 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
             </Text>
           </View>
         )}
+
+        {/* 平台 ↔ AI账号 + 途径 退出绑定留存说明条 */}
+        {effPlatAccount ? (
+          <View style={styles.bindingRecordNotice}>
+            <View style={styles.bindingNoticeHeader}>
+              <Ionicons name="link-outline" size={15} color="#4F46E5" />
+              <Text style={styles.bindingNoticeTitle}>
+                自动记录「平台 ↔ AI账号 + 途径」绑定信息
+              </Text>
+            </View>
+            <Text style={styles.bindingNoticeDesc}>
+              退出日 {offboardDate}：{platMeta.shortLabel} ({effPlatAccount}) ↔{' '}
+              {account.accountEmail} · {chMeta.label}。后续可判断绑定是否仍在、一键按原平台原途径重开，或手动设为作废。
+            </Text>
+          </View>
+        ) : null}
 
         {/* 二、车上在车客户安置方案（有在车客户时展示） */}
         {activeCustomerItems.length > 0 && (
@@ -1233,6 +1258,30 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: THEME.textMuted,
     marginTop: 1,
+  },
+  bindingRecordNotice: {
+    backgroundColor: '#EEF2FF',
+    borderRadius: 13,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    gap: 4,
+  },
+  bindingNoticeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  bindingNoticeTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#3730A3',
+  },
+  bindingNoticeDesc: {
+    fontSize: 11,
+    color: '#4338CA',
+    lineHeight: 16,
   },
   customerPlanSection: {
     backgroundColor: '#FAFBFD',

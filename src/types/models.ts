@@ -181,6 +181,13 @@ export interface AccountPresetDraft {
   subscriptionChannel: SubscriptionChannel;
   /** 从平台退回余额池直接发起新开号时，默认勾选使用平台退回余额抵扣 */
   preferUsePlatformCredit?: boolean;
+  /** 从已退出历史绑定一键原路重开时预填的原账号字段 */
+  accountEmail?: string;
+  alias?: string;
+  tier?: string;
+  price?: number;
+  currency?: CurrencyCode;
+  reopenBindingId?: string;
 }
 
 /**
@@ -368,6 +375,33 @@ export interface PlatformBalanceRecord {
   note?: string;
 }
 
+export type PlatformBindingStatus = 'active' | 'voided';
+
+/**
+ * AI 账号退出时保留的「平台账号 ↔ AI 账号 + 订阅途径」历史绑定信息
+ * 用于后续判断该平台某途径绑定是否仍在、重开该 AI 账号应走哪个平台与途径，支持手动设置作废
+ */
+export interface PlatformChannelBindingRecord {
+  id: string;
+  /** active: 绑定保留中；voided: 已手动设置作废 */
+  status: PlatformBindingStatus;
+  /** AI 账号退出日期 YYYY-MM-DD */
+  exitDate: string;
+  exitMode: 'normal' | 'early';
+  platformType: PaymentPlatform;
+  platformAccount: string;
+  product: AIProductId;
+  accountEmail: string;
+  accountAlias?: string;
+  subscriptionChannel: SubscriptionChannel;
+  tier: string;
+  price: number;
+  currency: CurrencyCode;
+  refundToPlatformAmount?: number;
+  voidedAt?: string;
+  createdAt: string;
+}
+
 export interface BackupSnapshotPayload {
   schemaVersion: number;
   exportedAt: string;
@@ -378,4 +412,5 @@ export interface BackupSnapshotPayload {
   platformAccounts?: SavedPlatformAccount[];
   customerArchives?: CustomerArchiveRecord[];
   platformBalanceRecords?: PlatformBalanceRecord[];
+  platformChannelBindings?: PlatformChannelBindingRecord[];
 }
