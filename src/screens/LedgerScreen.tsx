@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Pressable,
@@ -22,12 +22,18 @@ import {
 import { DatePickerField } from '../components/DatePickerField';
 import { DropdownOption, DropdownSelect } from '../components/DropdownSelect';
 import { LedgerEntryDetailModal } from '../components/LedgerEntryDetailModal';
+import {
+  LedgerRecordEditorModal,
+  LedgerRecordEditorTarget,
+} from '../components/LedgerRecordEditorModal';
 import { SwipeableBottomSheet } from '../components/SwipeableBottomSheet';
 import {
   ACCOUNT_CURRENCY_OPTIONS,
   CURRENCY_CATALOG,
+  IoniconName,
   PLATFORM_CATALOG,
   PRODUCT_CATALOG,
+  SERVICE_CATALOG,
   THEME,
 } from '../constants/catalog';
 import { useWorkbench } from '../state/useWorkbenchStore';
@@ -41,7 +47,9 @@ import {
   LedgerEntryType,
   PaymentPlatform,
   ProductFilter,
+  ServiceType,
 } from '../types/models';
+import { extractStrongBindingKeys } from '../utils/customerIdentity';
 import {
   cleanNumber,
   formatMoney,
@@ -54,6 +62,31 @@ import {
 
 type LedgerViewTab = 'all' | 'income' | 'expense';
 type DateFilterMode = 'all_time' | 'by_month' | 'exact_day';
+type LedgerProjectFilter = 'all' | ServiceType | 'account_cost' | 'manual';
+
+const ALL_SERVICE_TYPES: ServiceType[] = [
+  'colab',
+  'flow',
+  'antigravity_family',
+  'gemini_app',
+  'gpt_rental',
+];
+
+function matchesProjectFilter(
+  entry: LedgerEntry,
+  filter: LedgerProjectFilter
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'account_cost') {
+    return entry.category.startsWith('account_');
+  }
+  if (filter === 'manual') {
+    return (
+      entry.category === 'manual_income' || entry.category === 'manual_expense'
+    );
+  }
+  return entry.serviceType === filter;
+}
 
 const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -80,6 +113,8 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
   const {
     accounts,
     ledgerEntries,
+    customerHistory,
+    customerArchives,
     platformSummaries,
     productFilter,
     setProductFilter,
@@ -90,6 +125,9 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
 
   const todayStr = toDateString(new Date());
   const [viewTab, setViewTab] = useState<LedgerViewTab>('all');
+  const [projectFilter, setProjectFilter] =
+    useState<LedgerProjectFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [platPoolExpanded, setPlatPoolExpanded] = useState(true);
   const [dateFilterMode, setDateFilterMode] =
     useState<DateFilterMode>('all_time');
@@ -107,10 +145,30 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
   const [manualProduct, setManualProduct] = useState<'none' | AIProductId>(
     'none'
   );
+  const [manualServiceType, setManualServiceType] = useState<
+    'none' | ServiceType
+  >('none');
   const [manualDate, setManualDate] = useState(todayStr);
   const [manualError, setManualError] = useState('');
 
   const [detailEntry, setDetailEntry] = useState<LedgerEntry | null>(null);
+  const [editorTarget, setEditorTarget] =
+    useState<LedgerRecordEditorTarget | null>(null);
+
+  // 切换产品分类时，若当前项目筛选不属于该产品，自动切回全部项目
+  useEffect(() => {
+    if (productFilter === 'gemini' && projectFilter === 'gpt_rental') {
+      setProjectFilter('all');
+    } else if (
+      productFilter === 'chatgpt' &&
+      (projectFilter === 'colab' ||
+        projectFilter === 'flow' ||
+        projectFilter === 'antigravity_family' ||
+        projectFilter === 'gemini_app')
+    ) {
+      setProjectFilter('all');
+    }
+  }, [productFilter, projectFilter]);
 
   const shiftMonthStr = (delta: number) => {
     triggerSelectionHaptic();
@@ -145,15 +203,119 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
   const totalUnbilledCount =
     unbilledCustomers.length + unbilledAccounts.length;
 
-  const scopedEntries = useMemo(() => {
+  // 构建每条账单的全维搜索索引（支持搜索客户昵称/微信号/手机/谷歌号/备注、AI账号邮箱/别名、平台号等）
+  const searchIndexByEntryId = useMemo(() => {
+    const accMap = new Map(accounts.map((a) => [a.id, a]));
+    const custMap = new Map<string, CustomerSubscription>();
+    for (const acc of accounts) {
+      for (const svc of acc.services) {
+        for (const c of svc.customers) {
+          custMap.set(c.id, c);
+        }
+      }
+    }
+    const archById = new Map(customerArchives.map((a) => [a.id, a]));
+    const archByStrongKey = new Map<string, typeof customerArchives[number]>();
+    for (const arch of customerArchives) {
+      for (const k of extractStrongBindingKeys(arch)) {
+        if (!archByStrongKey.has(k)) {
+          archByStrongKey.set(k, arch);
+        }
+      }
+    }
+    const histByLedgerId = new Map(
+      customerHistory
+        .filter((h) => Boolean(h.ledgerEntryId))
+        .map((h) => [h.ledgerEntryId!, h])
+    );
+
+    const index = new Map<string, string>();
+    for (const e of ledgerEntries) {
+      const liveAcc = e.accountId ? accMap.get(e.accountId) : undefined;
+      const liveCust = e.customerId ? custMap.get(e.customerId) : undefined;
+      const hist = histByLedgerId.get(e.id);
+      const arch =
+        (e.archiveId ? archById.get(e.archiveId) : undefined) ??
+        (liveCust?.archiveId ? archById.get(liveCust.archiveId) : undefined) ??
+        (() => {
+          const keys = [
+            ...extractStrongBindingKeys(e.customerSnapshot),
+            ...extractStrongBindingKeys(liveCust),
+          ];
+          for (const k of keys) {
+            const hit = archByStrongKey.get(k);
+            if (hit) return hit;
+          }
+          return undefined;
+        })();
+
+      const svcMeta = e.serviceType ? SERVICE_CATALOG[e.serviceType] : undefined;
+      const parts: (string | undefined)[] = [
+        e.title,
+        e.subtitle,
+        e.accountEmail,
+        e.accountAlias,
+        e.accountLabel,
+        e.platformAccount,
+        e.paymentCard,
+        e.tier,
+        e.subscriptionChannel,
+        liveAcc?.accountEmail,
+        liveAcc?.alias,
+        liveAcc?.platformAccount,
+        liveAcc?.paymentCard,
+        svcMeta?.name,
+        svcMeta?.shortName,
+        e.customerSnapshot?.wechatNickname,
+        e.customerSnapshot?.wechatId,
+        e.customerSnapshot?.phone,
+        e.customerSnapshot?.note,
+        ...(e.customerSnapshot?.googleEmails ?? []),
+        liveCust?.name,
+        liveCust?.wechatNickname,
+        liveCust?.wechatId,
+        liveCust?.phone,
+        liveCust?.note,
+        ...(liveCust?.googleEmails ?? []),
+        hist?.name,
+        hist?.wechatNickname,
+        hist?.wechatId,
+        hist?.phone,
+        hist?.note,
+        hist?.accountEmail,
+        hist?.accountAlias,
+        ...(hist?.googleEmails ?? []),
+        arch?.wechatNickname,
+        arch?.wechatId,
+        arch?.phone,
+        ...(arch?.notes ?? []),
+        ...(arch?.googleEmails ?? []),
+      ];
+
+      index.set(e.id, parts.filter(Boolean).join(' ').toLowerCase());
+    }
+    return index;
+  }, [ledgerEntries, accounts, customerArchives, customerHistory]);
+
+  // 先按产品、日期与搜索词过滤，供项目筛选芯片计算各项目实时笔数
+  const baseFilteredEntries = useMemo(() => {
+    const trimmedQ = searchQuery.trim().toLowerCase();
+    const tokens = trimmedQ ? trimmedQ.split(/\s+/).filter(Boolean) : [];
+
     return ledgerEntries.filter((entry) => {
       if (productFilter !== 'all') {
-        if (entry.product && entry.product !== productFilter) return false;
+        if (entry.product !== productFilter) return false;
       }
       if (dateFilterMode === 'by_month') {
         if (!entry.date.startsWith(selectedMonth)) return false;
       } else if (dateFilterMode === 'exact_day') {
         if (entry.date !== selectedDay) return false;
+      }
+      if (tokens.length > 0) {
+        const hay = searchIndexByEntryId.get(entry.id) ?? '';
+        for (const tk of tokens) {
+          if (!hay.includes(tk)) return false;
+        }
       }
       return true;
     });
@@ -163,7 +325,87 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
     dateFilterMode,
     selectedMonth,
     selectedDay,
+    searchQuery,
+    searchIndexByEntryId,
   ]);
+
+  const projectFilterChips = useMemo(() => {
+    const countFor = (f: LedgerProjectFilter) =>
+      baseFilteredEntries.filter((e) => matchesProjectFilter(e, f)).length;
+
+    const chips: {
+      id: LedgerProjectFilter;
+      label: string;
+      count: number;
+      iconName?: IoniconName;
+      accent?: string;
+    }[] = [
+      {
+        id: 'all',
+        label: '全部项目',
+        count: baseFilteredEntries.length,
+        iconName: 'grid-outline',
+      },
+    ];
+
+    if (productFilter !== 'chatgpt') {
+      const geminiServices: ServiceType[] = [
+        'colab',
+        'flow',
+        'antigravity_family',
+        'gemini_app',
+      ];
+      for (const st of geminiServices) {
+        const sm = SERVICE_CATALOG[st];
+        chips.push({
+          id: st,
+          label: sm.shortName,
+          count: countFor(st),
+          iconName: sm.iconName,
+          accent: sm.badgeColor,
+        });
+      }
+    }
+
+    if (productFilter !== 'gemini') {
+      const sm = SERVICE_CATALOG.gpt_rental;
+      chips.push({
+        id: 'gpt_rental',
+        label: sm.shortName,
+        count: countFor('gpt_rental'),
+        iconName: sm.iconName,
+        accent: sm.badgeColor,
+      });
+    }
+
+    chips.push({
+      id: 'account_cost',
+      label: '账号成本',
+      count: countFor('account_cost'),
+      iconName: 'card-outline',
+      accent: '#E11D48',
+    });
+
+    const manualCnt = countFor('manual');
+    if (manualCnt > 0 || projectFilter === 'manual') {
+      chips.push({
+        id: 'manual',
+        label: '手动收支',
+        count: manualCnt,
+        iconName: 'create-outline',
+        accent: '#475569',
+      });
+    }
+
+    return chips;
+  }, [baseFilteredEntries, productFilter, projectFilter]);
+
+  const scopedEntries = useMemo(() => {
+    if (projectFilter === 'all') return baseFilteredEntries;
+    return baseFilteredEntries.filter((e) =>
+      matchesProjectFilter(e, projectFilter)
+    );
+  }, [baseFilteredEntries, projectFilter]);
 
   const totals = useMemo(() => {
     const incomes = scopedEntries.filter((e) => e.type === 'income');
@@ -308,6 +550,29 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
     []
   );
 
+  const manualServiceOptions = useMemo<
+    DropdownOption<'none' | ServiceType>[]
+  >(
+    () => [
+      {
+        value: 'none',
+        label: '不限 / 通用项目',
+        iconName: 'apps-outline',
+      },
+      ...ALL_SERVICE_TYPES.map((st) => {
+        const sm = SERVICE_CATALOG[st];
+        return {
+          value: st,
+          label: sm.name,
+          subtitle: PRODUCT_CATALOG[sm.product].name,
+          logo: sm.logo ?? PRODUCT_CATALOG[sm.product].logo,
+          iconName: sm.iconName,
+        };
+      }),
+    ],
+    []
+  );
+
   const handleSaveManualEntry = async () => {
     if (!manualTitle.trim()) {
       setManualError('请填写账目摘要（如：购买土区礼品卡 / 客户补差价）');
@@ -328,6 +593,8 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
       amount: amt,
       currency: manualCurrency,
       product: manualProduct === 'none' ? undefined : manualProduct,
+      serviceType:
+        manualServiceType === 'none' ? undefined : manualServiceType,
       title: manualTitle.trim(),
       subtitle: manualSubtitle.trim() || undefined,
     });
@@ -335,8 +602,15 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
     setManualTitle('');
     setManualSubtitle('');
     setManualAmountText('');
+    setManualServiceType('none');
     setManualError('');
   };
+
+  const hasActiveFilter =
+    projectFilter !== 'all' ||
+    searchQuery.trim() !== '' ||
+    productFilter !== 'all' ||
+    dateFilterMode !== 'all_time';
 
   return (
     <>
@@ -348,7 +622,11 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
         <View style={styles.summaryCard}>
           <View style={styles.summaryTopRow}>
             <View style={styles.netCol}>
-              <Text style={styles.netLabel}>账本净收益（折合人民币）</Text>
+              <Text style={styles.netLabel}>
+                {hasActiveFilter
+                  ? '当前筛选净收益（折合人民币）'
+                  : '账本净收益（折合人民币）'}
+              </Text>
               <Pressable onPress={toggleDisplayCurrency}>
                 <Text
                   numberOfLines={1}
@@ -596,7 +874,43 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
           </Pressable>
         )}
 
-        {/* 2. 产品筛选 + 明细类别切换 */}
+        {/* 2. 搜索栏 + 产品筛选 + 项目筛选 + 明细类别切换 */}
+        <View style={styles.searchBarRow}>
+          <View style={styles.searchBar}>
+            <Ionicons name="search-outline" size={16} color={THEME.textMuted} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="搜客户昵称/微信号/谷歌号、AI账号名/别名"
+              placeholderTextColor={THEME.textMuted}
+              autoCapitalize="none"
+              style={styles.searchInput}
+            />
+            {searchQuery.length > 0 && (
+              <Pressable hitSlop={8} onPress={() => setSearchQuery('')}>
+                <Ionicons
+                  name="close-circle"
+                  size={17}
+                  color={THEME.textMuted}
+                />
+              </Pressable>
+            )}
+          </View>
+          {(searchQuery.trim() !== '' || projectFilter !== 'all') && (
+            <Pressable
+              onPress={() => {
+                triggerSelectionHaptic();
+                setSearchQuery('');
+                setProjectFilter('all');
+              }}
+              style={styles.resetFilterBtn}
+            >
+              <Ionicons name="refresh-outline" size={13.5} color="#4F46E5" />
+              <Text style={styles.resetFilterText}>重置</Text>
+            </Pressable>
+          )}
+        </View>
+
         <SlidingSegmentedBar<ProductFilter>
           compact
           value={productFilter}
@@ -615,6 +929,71 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
             },
           ]}
         />
+
+        {/* 项目筛选横向快捷栏 */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.projectChipsScroll}
+        >
+          {projectFilterChips.map((chip) => {
+            const active = projectFilter === chip.id;
+            const activeBg = chip.accent ?? '#4F46E5';
+            return (
+              <Pressable
+                key={chip.id}
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setProjectFilter(
+                    active && chip.id !== 'all' ? 'all' : chip.id
+                  );
+                }}
+                style={[
+                  styles.projectChip,
+                  active && {
+                    backgroundColor: activeBg,
+                    borderColor: activeBg,
+                  },
+                ]}
+              >
+                {chip.iconName && (
+                  <Ionicons
+                    name={chip.iconName}
+                    size={12.5}
+                    color={
+                      active
+                        ? '#FFFFFF'
+                        : chip.accent ?? THEME.textSecondary
+                    }
+                  />
+                )}
+                <Text
+                  style={[
+                    styles.projectChipText,
+                    active && styles.projectChipTextActive,
+                  ]}
+                >
+                  {chip.label}
+                </Text>
+                <View
+                  style={[
+                    styles.projectChipBadge,
+                    active && styles.projectChipBadgeActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.projectChipBadgeText,
+                      active && styles.projectChipBadgeTextActive,
+                    ]}
+                  >
+                    {chip.count}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
         <SlidingSegmentedBar<LedgerViewTab>
           value={viewTab}
@@ -725,9 +1104,13 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
               size={34}
               color={THEME.textMuted}
             />
-            <Text style={styles.emptyTitle}>暂无账本明细记录</Text>
+            <Text style={styles.emptyTitle}>
+              {hasActiveFilter ? '未找到匹配的账本记录' : '暂无账本明细记录'}
+            </Text>
             <Text style={styles.emptyDesc}>
-              新增客户上车、新建账号、点击「+1月」续期时均会自动落入账本；存量数据可点击上方「核对补账」一键补入
+              {hasActiveFilter
+                ? '可尝试清空搜索词或切换项目/日期筛选范围查看全部流水'
+                : '新增客户上车、新建账号、点击「+1月」续期时均会自动落入账本；存量数据可点击上方「核对补账」一键补入'}
             </Text>
           </View>
         ) : (
@@ -859,7 +1242,14 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
 
                           {entry.subtitle ? (
                             <Text numberOfLines={2} style={styles.entrySub}>
-                              {entry.subtitle}
+                              {entry.periodEndDate &&
+                              !entry.subtitle.includes('→')
+                                ? `${entry.date} → ${entry.periodEndDate} · ${entry.subtitle}`
+                                : entry.subtitle}
+                            </Text>
+                          ) : entry.periodEndDate ? (
+                            <Text numberOfLines={1} style={styles.entrySub}>
+                              周期 {entry.date} → {entry.periodEndDate}
                             </Text>
                           ) : null}
 
@@ -984,11 +1374,21 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                             </Text>
                           </Pressable>
 
-                          <Ionicons
-                            name="chevron-forward"
-                            size={15}
-                            color="#CBD5E1"
-                          />
+                          <Pressable
+                            hitSlop={8}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              triggerSelectionHaptic();
+                              setEditorTarget({ kind: 'ledger', entry });
+                            }}
+                            style={styles.quickEditIconBtn}
+                          >
+                            <Ionicons
+                              name="create-outline"
+                              size={14}
+                              color="#4F46E5"
+                            />
+                          </Pressable>
                         </View>
                       </Pressable>
                     );
@@ -1004,9 +1404,17 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
       <LedgerEntryDetailModal
         entry={detailEntry}
         onClose={() => setDetailEntry(null)}
+        onEditEntry={(entry) => setEditorTarget({ kind: 'ledger', entry })}
         onInspectAccount={onInspectAccount}
         onInspectCustomer={onInspectCustomer}
         onInspectPlatformBalance={onInspectPlatformBalance}
+      />
+
+      {/* 账单记录直接修改弹窗（与客户档案及在车状态双向联动） */}
+      <LedgerRecordEditorModal
+        visible={Boolean(editorTarget)}
+        target={editorTarget}
+        onClose={() => setEditorTarget(null)}
       />
 
       {/* 交互式存量核对补账弹窗 */}
@@ -1107,6 +1515,21 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                 { value: 'gemini', label: 'Gemini' },
                 { value: 'chatgpt', label: 'ChatGPT' },
               ]}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>归属服务项目（选填）</Text>
+            <DropdownSelect<'none' | ServiceType>
+              value={manualServiceType}
+              options={manualServiceOptions}
+              menuTitle="选择归属服务项目"
+              onChange={(val) => {
+                setManualServiceType(val);
+                if (val !== 'none') {
+                  setManualProduct(SERVICE_CATALOG[val].product);
+                }
+              }}
             />
           </View>
 
@@ -1306,6 +1729,97 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 11.5,
     fontWeight: '800',
+  },
+  searchBarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  searchBar: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 10.5,
+    paddingVertical: 8.5,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 12.5,
+    color: THEME.textPrimary,
+    paddingVertical: 0,
+  },
+  resetFilterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 9.5,
+    paddingVertical: 8.5,
+    borderRadius: 11,
+  },
+  resetFilterText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#4F46E5',
+  },
+  projectChipsScroll: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6.5,
+    paddingVertical: 1,
+  },
+  projectChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  projectChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: THEME.textSecondary,
+  },
+  projectChipTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  projectChipBadge: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 999,
+    paddingHorizontal: 5.5,
+    paddingVertical: 1,
+  },
+  projectChipBadgeActive: {
+    backgroundColor: 'rgba(255,255,255,0.24)',
+  },
+  projectChipBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: THEME.textMuted,
+  },
+  projectChipBadgeTextActive: {
+    color: '#FFFFFF',
+  },
+  quickEditIconBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 2,
   },
   dateFilterBox: {
     backgroundColor: '#FFFFFF',

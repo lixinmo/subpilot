@@ -43,6 +43,7 @@ import {
   getElapsedDaysSinceExit,
   inferInitialCycleStartDate,
   isValidDateString,
+  resolveExitedBindingCycleInfo,
   toDateString,
 } from '../utils/formatters';
 import { triggerSelectionHaptic } from './AnimatedPrimitives';
@@ -79,6 +80,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     deletePlatformAccount,
     getAvailablePlatformCredit,
     platformChannelBindings,
+    ledgerEntries,
     setPlatformChannelBindingStatus,
     platformSummaries,
     savedPaymentCards,
@@ -441,12 +443,13 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
         const pm = PLATFORM_CATALOG[b.platformType];
         const cm = CHANNEL_CATALOG[b.subscriptionChannel];
         const elapsed = getElapsedDaysSinceExit(b.exitDate);
+        const cycle = resolveExitedBindingCycleInfo(b, ledgerEntries);
         return {
           value: b.id,
           label: b.accountAlias
             ? `${b.accountAlias} (${b.accountEmail})`
             : b.accountEmail,
-          subtitle: `应走：${pm.shortLabel} (${b.platformAccount}) → ${cm.label} · ${b.exitDate}退出`,
+          subtitle: `应走：${pm.shortLabel} (${b.platformAccount}) → ${cm.label} · ${cycle.compactLabel}`,
           searchKeywords: `${b.accountEmail} ${b.accountAlias ?? ''} ${b.platformAccount} ${cm.label}`,
           logo: cm.logo,
           badgeText: elapsed.shortLabel,
@@ -454,7 +457,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
           badgeColor: '#B45309',
         };
       }),
-    [activeExitedBindings]
+    [activeExitedBindings, ledgerEntries]
   );
 
   // 当用户输入某个曾退出的 AI 账号邮箱时，实时反查其历史绑定的平台与途径
@@ -656,13 +659,16 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
       const usedCount = boundCountByChannel[`${product}::${ch}`] ?? 0;
       const oldBind = activeExitedBindingByChannel[`${product}::${ch}`];
       const elapsed = oldBind ? getElapsedDaysSinceExit(oldBind.exitDate) : null;
+      const oldCycle = oldBind
+        ? resolveExitedBindingCycleInfo(oldBind, ledgerEntries)
+        : null;
 
       return {
         value: ch,
         label: cm.label,
         subtitle:
-          usedCount === 0 && oldBind
-            ? `原绑 ${oldBind.accountEmail} (${oldBind.exitDate}退出)`
+          usedCount === 0 && oldBind && oldCycle
+            ? `原绑 ${oldBind.accountEmail} (${oldCycle.compactLabel})`
             : cm.subtitle,
         logo: cm.logo,
         badgeText:
@@ -682,6 +688,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
     boundCountByChannel,
     activeExitedBindingByChannel,
     product,
+    ledgerEntries,
   ]);
 
   const activeBindingOnSelectedChannel = useMemo(
@@ -1070,7 +1077,14 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
                   {CHANNEL_CATALOG[matchedBindingByTypedEmail.subscriptionChannel].label}
                 </Text>
                 <Text style={styles.reopenMatchSub}>
-                  {getElapsedDaysSinceExit(matchedBindingByTypedEmail.exitDate).fullLabel}，重开建议走原平台与原途径
+                  {
+                    resolveExitedBindingCycleInfo(
+                      matchedBindingByTypedEmail,
+                      ledgerEntries
+                    ).periodLabel
+                  }
+                  （{getElapsedDaysSinceExit(matchedBindingByTypedEmail.exitDate).shortLabel}
+                  ），重开建议走原平台与原途径
                 </Text>
               </View>
               <View style={styles.reopenMatchBtns}>
@@ -1099,7 +1113,12 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
               <Ionicons name="checkmark-circle" size={14} color="#059669" />
               <Text style={styles.reopenAlignedText}>
                 已对准该账号原退出绑定（
-                {getElapsedDaysSinceExit(matchedBindingByTypedEmail.exitDate).fullLabel}
+                {
+                  resolveExitedBindingCycleInfo(
+                    matchedBindingByTypedEmail,
+                    ledgerEntries
+                  ).periodLabel
+                }
                 ），保存后自动转回在用状态
               </Text>
             </View>
@@ -1467,11 +1486,18 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
                   </View>
                   <Text style={styles.channelOldBindSub}>
                     {
+                      resolveExitedBindingCycleInfo(
+                        activeBindingOnSelectedChannel,
+                        ledgerEntries
+                      ).periodLabel
+                    }
+                    （
+                    {
                       getElapsedDaysSinceExit(
                         activeBindingOnSelectedChannel.exitDate
-                      ).fullLabel
+                      ).shortLabel
                     }
-                    。若绑定仍在，新号可能无法通过此途径订阅。
+                    ）。若绑定仍在，新号可能无法通过此途径订阅。
                   </Text>
                   <View style={styles.channelOldBindActions}>
                     <Pressable

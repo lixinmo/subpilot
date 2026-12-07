@@ -36,6 +36,7 @@ import {
   FlowAccessMode,
   LedgerEntry,
   LedgerEntryType,
+  LedgerServiceStatus,
   MainTabId,
   PaymentPlatform,
   PlatformBalanceRecord,
@@ -70,6 +71,7 @@ import {
   getEffectiveCustomerRenewalDate,
   inferInitialCycleStartDate,
   isAccountBoundService,
+  isValidDateString,
   toDateString,
 } from '../utils/formatters';
 
@@ -165,11 +167,45 @@ export interface AddManualPlatformRefundParams {
 export interface ManualLedgerDraft {
   type: LedgerEntryType;
   date: string;
+  periodEndDate?: string;
   amount: number;
   currency: CurrencyCode;
   product?: AIProductId;
+  serviceType?: ServiceType;
   title: string;
   subtitle?: string;
+}
+
+export interface UpdateLedgerEntryPatch {
+  type?: LedgerEntryType;
+  serviceStatus?: LedgerServiceStatus;
+  date: string;
+  periodEndDate?: string;
+  originalAmount: number;
+  refundAmount?: number;
+  refundDate?: string;
+  platformCreditUsed?: number;
+  platformRefundAmount?: number;
+  platformRefundDate?: string;
+  currency: CurrencyCode;
+  product?: AIProductId;
+  serviceType?: ServiceType;
+  title: string;
+  subtitle?: string;
+  customerNote?: string;
+  syncActiveAccountRenewal?: boolean;
+}
+
+export interface UpdateCustomerHistoryPatch {
+  startDate: string;
+  endDate: string;
+  offboardMode: 'normal' | 'early';
+  originalPrice: number;
+  refundAmount: number;
+  currency: CurrencyCode;
+  serviceType: ServiceType;
+  note?: string;
+  recreateMissingLedger?: boolean;
 }
 
 export interface InteractiveBackfillPayload {
@@ -384,7 +420,22 @@ interface WorkbenchContextValue {
   applyServiceSyncSuggestions: (targetSuggestionId?: string) => Promise<number>;
 
   addManualLedgerEntry: (draft: ManualLedgerDraft) => Promise<void>;
-  deleteLedgerEntry: (entryId: string) => Promise<void>;
+  updateLedgerEntry: (
+    entryId: string,
+    patch: UpdateLedgerEntryPatch
+  ) => Promise<void>;
+  deleteLedgerEntry: (
+    entryId: string,
+    options?: { alsoDeleteCustomerHistory?: boolean }
+  ) => Promise<void>;
+  updateCustomerHistoryRecord: (
+    historyId: string,
+    patch: UpdateCustomerHistoryPatch
+  ) => Promise<void>;
+  deleteCustomerHistoryRecord: (
+    historyId: string,
+    options?: { alsoDeleteLedgerEntry?: boolean }
+  ) => Promise<void>;
   commitInteractiveBackfill: (
     payload: InteractiveBackfillPayload
   ) => Promise<number>;
@@ -432,6 +483,56 @@ function normalizeCustomerIdentityDraft(
     note,
     googleEmails,
   };
+}
+
+function replaceTitleSubjectPrefix(
+  oldTitle: string,
+  newSubjectName: string
+): string {
+  const cleanName = newSubjectName.trim();
+  if (!cleanName) return oldTitle;
+  const sepIdx = oldTitle.indexOf(' · ');
+  if (sepIdx > 0) {
+    return `${cleanName}${oldTitle.slice(sepIdx)}`;
+  }
+  return oldTitle;
+}
+
+export function syncSubtitlePeriodRange(
+  oldSubtitle: string | undefined,
+  params: {
+    startDate: string;
+    endDate?: string;
+    serviceName?: string;
+    accountLabel?: string;
+  }
+): string | undefined {
+  const start = params.startDate?.trim();
+  const end = params.endDate?.trim();
+  if (!start || !end) return oldSubtitle;
+
+  if (oldSubtitle) {
+    let nextSub = oldSubtitle;
+    if (params.serviceName) {
+      const sepIdx = nextSub.indexOf(' · ');
+      if (sepIdx > 0) {
+        nextSub = `${params.serviceName}${nextSub.slice(sepIdx)}`;
+      }
+    }
+    const rangeRegex = /\d{4}-\d{2}-\d{2}\s*→\s*\d{4}-\d{2}-\d{2}/;
+    if (rangeRegex.test(nextSub)) {
+      return nextSub.replace(rangeRegex, `${start} → ${end}`);
+    }
+    if (params.serviceName && params.accountLabel) {
+      return `${params.serviceName} · ${start} → ${end} (${params.accountLabel})`;
+    }
+    return nextSub;
+  }
+
+  if (params.serviceName && params.accountLabel) {
+    return `${params.serviceName} · ${start} → ${end} (${params.accountLabel})`;
+  }
+  return `${start} → ${end}`;
 }
 
 function computePlatformCurrencyBalances(
@@ -1009,8 +1110,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
 
       if (draft.id) {
         let activeLedgerToSyncId: string | undefined;
+        let prevAccSnapshot: AIAccount | undefined;
         const nextAccounts = accounts.map((acc) => {
           if (acc.id !== draft.id) return acc;
+          prevAccSnapshot = acc;
           activeLedgerToSyncId = acc.activeLedgerEntryId;
           const renewalChanged = acc.renewalDate !== draft.renewalDate;
           const syncedServices = draft.services.map((svc) => {
@@ -1035,17 +1138,52 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             updatedAt: nowIso,
           };
         });
+        const nextAccLabel = draft.alias || draft.accountEmail;
         const nextLedger = activeLedgerToSyncId
-          ? ledgerEntries.map((e) =>
-              e.id === activeLedgerToSyncId
-                ? {
-                    ...e,
-                    platformType: draft.platformType,
-                    platformAccount: cleanPlat,
-                    paymentCard: cleanCard,
-                  }
-                : e
-            )
+          ? ledgerEntries.map((e) => {
+              if (e.id !== activeLedgerToSyncId) return e;
+              const priceChanged =
+                prevAccSnapshot &&
+                draft.price > 0 &&
+                (draft.price !== prevAccSnapshot.price ||
+                  draft.currency !== prevAccSnapshot.currency);
+              const nextOrig = priceChanged
+                ? Number(draft.price.toFixed(2))
+                : e.originalAmount ?? e.amount;
+              const usedCred = priceChanged
+                ? Math.min(nextOrig, e.platformCreditUsed ?? 0)
+                : e.platformCreditUsed;
+              const nextAmt = priceChanged
+                ? Math.max(0, Number((nextOrig - (usedCred ?? 0)).toFixed(2)))
+                : e.amount;
+              return {
+                ...e,
+                accountLabel: nextAccLabel,
+                accountEmail: draft.accountEmail,
+                accountAlias: draft.alias,
+                tier: draft.tier,
+                platformType: draft.platformType,
+                platformAccount: cleanPlat,
+                paymentCard: cleanCard,
+                subscriptionChannel: draft.subscriptionChannel,
+                currency: draft.currency,
+                originalAmount: nextOrig,
+                amount: nextAmt,
+                platformCreditUsed:
+                  usedCred && usedCred > 0 ? usedCred : undefined,
+                newRechargeAmount:
+                  usedCred && usedCred > 0 ? nextAmt : undefined,
+                periodEndDate:
+                  e.serviceStatus === 'in_progress'
+                    ? draft.renewalDate
+                    : e.periodEndDate,
+                title: replaceTitleSubjectPrefix(e.title, nextAccLabel),
+                subtitle:
+                  e.serviceStatus === 'in_progress'
+                    ? `${PRODUCT_CATALOG[draft.product].name} ${draft.tier} · ${e.date} → ${draft.renewalDate} (${PLATFORM_CATALOG[draft.platformType].shortLabel}${cleanCard ? ` · 💳${cleanCard}` : ''})`
+                    : e.subtitle,
+              };
+            })
           : undefined;
         await persistAccounts(nextAccounts, { nextPlatforms, nextLedger });
       } else {
@@ -1565,11 +1703,21 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
                     googleEmails: customer.googleEmails,
                   },
                   title: `${custName} · 上车收款`,
-                  subtitle: `${svcMeta.name} · ${targetAcc.alias || targetAcc.accountEmail}`,
+                  subtitle: `${svcMeta.name} · ${fallbackBillDate} → ${effectiveCustEnd} (${targetAcc.alias || targetAcc.accountEmail})`,
                 },
                 ...workingLedger,
               ];
             }
+
+            const resolvedHistStartDate =
+              customer.startDate ||
+              (existingCustLedgerIdx >= 0
+                ? workingLedger[existingCustLedgerIdx].date
+                : inferInitialCycleStartDate({
+                    startDate: customer.startDate,
+                    expiryDate: plannedExpiry,
+                    isAccountBound: bound,
+                  }));
 
             newHistoryRecords.push({
               id: generateId('hist'),
@@ -1587,7 +1735,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
               accountAlias: targetAcc.alias,
               serviceType: service.type,
               flowMode: customer.flowMode ?? service.flowMode,
-              startDate: customer.startDate,
+              startDate: resolvedHistStartDate,
               plannedExpiryDate: plannedExpiry,
               offboardDate: params.offboardDate,
               effectiveEndDate: effectiveCustEnd,
@@ -1783,7 +1931,12 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         setFocusedGroup(null);
       }
 
-      // 5. 自动记录退出日期及「平台账号 ↔ AI账号 + 订阅途径」历史绑定信息（方便后续判断绑定是否还在或原路重开，支持手动设作废）
+      // 5. 自动记录退出日期、末期订阅起算日及「平台账号 ↔ AI账号 + 订阅途径」历史绑定信息
+      const resolvedAccCycleStart =
+        accLedgerIdx >= 0 && isValidDateString(workingLedger[accLedgerIdx].date)
+          ? workingLedger[accLedgerIdx].date
+          : inferInitialCycleStartDate({ expiryDate: targetAcc.renewalDate });
+
       let nextChannelBindings: PlatformChannelBindingRecord[] | undefined;
       if (effPlatAccount) {
         const cleanPlatLower = effPlatAccount.toLowerCase();
@@ -1791,6 +1944,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         const bindingRec: PlatformChannelBindingRecord = {
           id: generateId('pbind'),
           status: 'active',
+          lastCycleStartDate: resolvedAccCycleStart,
+          plannedRenewalDate: targetAcc.renewalDate,
+          linkedLedgerEntryId: linkedAccLedgerId,
           exitDate: params.offboardDate,
           exitMode: params.mode,
           platformType: effPlatType,
@@ -2051,22 +2207,116 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           };
           nextLedger = [entry, ...ledgerEntries];
         }
-      } else if (customerDraft.id && customerDraft.activeLedgerEntryId) {
-        nextLedger = ledgerEntries.map((e) =>
-          e.id === customerDraft.activeLedgerEntryId
-            ? {
-                ...e,
-                archiveId: resolvedArchiveId,
-                customerSnapshot: {
-                  wechatNickname: identity.wechatNickname,
-                  wechatId: identity.wechatId,
-                  phone: identity.phone,
-                  note: identity.note,
-                  googleEmails: identity.googleEmails,
-                },
-              }
-            : e
+      } else if (
+        customerDraft.id &&
+        (customerDraft.activeLedgerEntryId || syncedSingleOverride)
+      ) {
+        const prevCust = targetSvc?.customers.find(
+          (c) => c.id === customerDraft.id
         );
+        const bound = targetSvc ? isAccountBoundService(targetSvc.type) : false;
+        const effExpiry =
+          targetAcc && targetSvc
+            ? bound
+              ? targetAcc.renewalDate
+              : customerDraft.renewalDate
+            : customerDraft.renewalDate;
+        const svcName = targetSvc
+          ? SERVICE_CATALOG[targetSvc.type].name
+          : undefined;
+        const accLabel = targetAcc
+          ? targetAcc.alias || targetAcc.accountEmail
+          : undefined;
+
+        const syncOldKeys = syncedSingleOverride
+          ? new Set(
+              extractStrongBindingKeys(
+                customerArchives.find(
+                  (a) => a.id === syncedSingleOverride!.archiveId
+                )
+              )
+            )
+          : null;
+
+        nextLedger = ledgerEntries.map((e) => {
+          if (
+            customerDraft.activeLedgerEntryId &&
+            e.id === customerDraft.activeLedgerEntryId
+          ) {
+            const shouldSyncStartDate =
+              cleanStart &&
+              isValidDateString(cleanStart) &&
+              (e.category === 'customer_onboard' ||
+                cleanStart !== prevCust?.startDate);
+            const nextBillDate = shouldSyncStartDate ? cleanStart : e.date;
+            const nextEndDate = isValidDateString(effExpiry)
+              ? effExpiry
+              : e.periodEndDate;
+            const safeOrig = Number(customerDraft.price.toFixed(2));
+            const safeRefund = e.refundAmount ?? 0;
+            const nextAmt = Math.max(
+              0,
+              Number((safeOrig - safeRefund).toFixed(2))
+            );
+
+            return {
+              ...e,
+              date: nextBillDate,
+              periodEndDate: nextEndDate,
+              originalAmount: safeOrig,
+              amount: nextAmt,
+              currency: customerDraft.currency,
+              archiveId: resolvedArchiveId,
+              customerSnapshot: {
+                wechatNickname: identity.wechatNickname,
+                wechatId: identity.wechatId,
+                phone: identity.phone,
+                note: identity.note,
+                googleEmails: identity.googleEmails,
+              },
+              title: replaceTitleSubjectPrefix(e.title, identity.name),
+              subtitle: syncSubtitlePeriodRange(e.subtitle, {
+                startDate: nextBillDate,
+                endDate: nextEndDate,
+                serviceName: svcName,
+                accountLabel: accLabel,
+              }),
+            };
+          }
+
+          if (syncedSingleOverride && e.type === 'income') {
+            const belongs =
+              e.archiveId === syncedSingleOverride.archiveId ||
+              e.customerId === customerDraft.id ||
+              (syncOldKeys &&
+                extractStrongBindingKeys(e.customerSnapshot).some((k) =>
+                  syncOldKeys.has(k)
+                ));
+            if (belongs) {
+              const mergedSnap = normalizeCustomerIdentityDraft({
+                wechatNickname: syncedSingleOverride.wechatNickname,
+                wechatId: syncedSingleOverride.wechatId,
+                phone: syncedSingleOverride.phone,
+                note: e.customerSnapshot?.note,
+                googleEmails: e.customerSnapshot?.googleEmails,
+              });
+              return {
+                ...e,
+                archiveId: syncedSingleOverride.archiveId,
+                customerSnapshot: {
+                  wechatNickname: mergedSnap.wechatNickname,
+                  wechatId: mergedSnap.wechatId,
+                  phone: mergedSnap.phone,
+                  note: mergedSnap.note,
+                  googleEmails: mergedSnap.googleEmails,
+                },
+                title: replaceTitleSubjectPrefix(e.title, mergedSnap.name),
+              };
+            }
+          }
+
+          return e;
+        });
       }
 
       const targetOldKeys = syncedSingleOverride
@@ -2262,15 +2512,18 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         targetCust.activeLedgerEntryId &&
         e.id === targetCust.activeLedgerEntryId &&
         e.serviceStatus === 'in_progress'
-          ? { ...e, serviceStatus: 'completed' as const }
+          ? {
+              ...e,
+              serviceStatus: 'completed' as const,
+              periodEndDate: e.periodEndDate || oldEffectiveDate,
+            }
           : e
       );
 
       const custName = getCustomerDisplayName(targetCust);
       const svcMeta = SERVICE_CATALOG[targetSvc.type];
-      const periodNote = bound
-        ? `${svcMeta.name} · 归属 ${targetAcc.alias || targetAcc.accountEmail}`
-        : `${svcMeta.name} · ${targetCust.renewalDate} → ${nextRenewalDate}`;
+      const periodStartForSubtitle = bound ? entryDate : targetCust.renewalDate;
+      const periodNote = `${svcMeta.name} · ${periodStartForSubtitle} → ${nextRenewalDate} (${targetAcc.alias || targetAcc.accountEmail})`;
 
       const amt = Number((targetCust.price * months).toFixed(2));
       const incomeEntry: LedgerEntry = {
@@ -2296,6 +2549,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         subscriptionChannel: targetAcc.subscriptionChannel,
         serviceType: targetSvc.type,
         customerId: targetCust.id,
+        archiveId: targetCust.archiveId,
         customerSnapshot: {
           wechatNickname: targetCust.wechatNickname,
           wechatId: targetCust.wechatId,
@@ -2428,6 +2682,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           subscriptionChannel: targetAcc.subscriptionChannel,
           serviceType: targetSvc.type,
           customerId: targetCust.id,
+          archiveId: targetCust.archiveId,
           customerSnapshot: {
             wechatNickname: targetCust.wechatNickname,
             wechatId: targetCust.wechatId,
@@ -2436,10 +2691,20 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             googleEmails: targetCust.googleEmails,
           },
           title: `${custName} · 上车收款`,
-          subtitle: `${svcMeta.name} · ${targetAcc.alias || targetAcc.accountEmail}`,
+          subtitle: `${svcMeta.name} · ${fallbackBillDate} → ${effectiveEndDate} (${targetAcc.alias || targetAcc.accountEmail})`,
         };
         nextLedger = [fallbackEntry, ...ledgerEntries];
       }
+
+      const resolvedStartDate =
+        targetCust.startDate ||
+        (existingIdx >= 0
+          ? ledgerEntries[existingIdx].date
+          : inferInitialCycleStartDate({
+              startDate: targetCust.startDate,
+              expiryDate: plannedExpiry,
+              isAccountBound: bound,
+            }));
 
       const historyRec: CustomerHistoryRecord = {
         id: generateId('hist'),
@@ -2457,7 +2722,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         accountAlias: targetAcc.alias,
         serviceType: targetSvc.type,
         flowMode: targetCust.flowMode ?? targetSvc.flowMode,
-        startDate: targetCust.startDate,
+        startDate: resolvedStartDate,
         plannedExpiryDate: plannedExpiry,
         offboardDate: params.offboardDate,
         effectiveEndDate,
@@ -2666,6 +2931,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
               ...extractStrongBindingKeys(updated),
             ]);
 
+            const matchedCustomerIds = new Set<string>();
             const nextAccounts = accounts.map((acc) => ({
               ...acc,
               updatedAt: nowIso,
@@ -2676,6 +2942,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
                     c.archiveId === updated.id ||
                     extractStrongBindingKeys(c).some((k) => matchKeys.has(k));
                   if (!belongs) return c;
+                  matchedCustomerIds.add(c.id);
                   const merged = normalizeCustomerIdentityDraft({
                     wechatNickname: cleanNick,
                     wechatId: cleanWx,
@@ -2698,6 +2965,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
                 h.archiveId === updated.id ||
                 extractStrongBindingKeys(h).some((k) => matchKeys.has(k));
               if (!belongs) return h;
+              if (h.originalCustomerId) {
+                matchedCustomerIds.add(h.originalCustomerId);
+              }
               const merged = normalizeCustomerIdentityDraft({
                 wechatNickname: cleanNick,
                 wechatId: cleanWx,
@@ -2712,9 +2982,40 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
               };
             });
 
+            const nextLedger = ledgerEntries.map((e) => {
+              if (e.type !== 'income') return e;
+              const belongs =
+                e.archiveId === updated.id ||
+                (e.customerId && matchedCustomerIds.has(e.customerId)) ||
+                extractStrongBindingKeys(e.customerSnapshot).some((k) =>
+                  matchKeys.has(k)
+                );
+              if (!belongs) return e;
+              const merged = normalizeCustomerIdentityDraft({
+                wechatNickname: cleanNick,
+                wechatId: cleanWx,
+                phone: cleanPh,
+                note: e.customerSnapshot?.note,
+                googleEmails: e.customerSnapshot?.googleEmails,
+              });
+              return {
+                ...e,
+                archiveId: updated.id,
+                customerSnapshot: {
+                  wechatNickname: merged.wechatNickname,
+                  wechatId: merged.wechatId,
+                  phone: merged.phone,
+                  note: merged.note,
+                  googleEmails: merged.googleEmails,
+                },
+                title: replaceTitleSubjectPrefix(e.title, merged.name),
+              };
+            });
+
             await persistAccounts(nextAccounts, {
               nextArchives,
               nextHistory,
+              nextLedger,
             });
           } else {
             setCustomerArchives(nextArchives);
@@ -2865,10 +3166,50 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           };
         });
 
-        await persistAccounts(nextAccounts, { nextArchives, nextHistory });
+        const nextLedger = ledgerEntries.map((e) => {
+          if (e.type !== 'income') return e;
+          const belongs =
+            e.archiveId === primary.id ||
+            e.archiveId === secondary.id ||
+            extractStrongBindingKeys(e.customerSnapshot).some((k) =>
+              combinedKeys.has(k)
+            );
+          if (!belongs) return e;
+          const norm = normalizeCustomerIdentityDraft({
+            wechatNickname: mergedNick,
+            wechatId: mergedWx,
+            phone: mergedPh,
+            note: e.customerSnapshot?.note,
+            googleEmails: e.customerSnapshot?.googleEmails,
+          });
+          return {
+            ...e,
+            archiveId: primary.id,
+            customerSnapshot: {
+              wechatNickname: norm.wechatNickname,
+              wechatId: norm.wechatId,
+              phone: norm.phone,
+              note: norm.note,
+              googleEmails: norm.googleEmails,
+            },
+            title: replaceTitleSubjectPrefix(e.title, norm.name),
+          };
+        });
+
+        await persistAccounts(nextAccounts, {
+          nextArchives,
+          nextHistory,
+          nextLedger,
+        });
         return mergedArch;
       },
-      [accounts, customerArchives, customerHistory, persistAccounts]
+      [
+        accounts,
+        customerArchives,
+        customerHistory,
+        ledgerEntries,
+        persistAccounts,
+      ]
     );
 
   const customerConflictScan = useMemo(
@@ -3246,17 +3587,25 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
   const addManualLedgerEntry = useCallback(
     async (draft: ManualLedgerDraft) => {
       const nowIso = new Date().toISOString();
+      const resolvedProduct =
+        draft.product ??
+        (draft.serviceType ? SERVICE_CATALOG[draft.serviceType].product : undefined);
       const entry: LedgerEntry = {
         id: generateId('led'),
         type: draft.type,
         category: draft.type === 'income' ? 'manual_income' : 'manual_expense',
         serviceStatus: 'completed',
         date: draft.date,
+        periodEndDate:
+          draft.periodEndDate && isValidDateString(draft.periodEndDate)
+            ? draft.periodEndDate
+            : undefined,
         createdAt: nowIso,
         amount: Number(draft.amount.toFixed(2)),
         originalAmount: Number(draft.amount.toFixed(2)),
         currency: draft.currency,
-        product: draft.product,
+        product: resolvedProduct,
+        serviceType: draft.serviceType,
         title: draft.title.trim(),
         subtitle: draft.subtitle?.trim() || undefined,
       };
@@ -3268,37 +3617,733 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
     [accounts, ledgerEntries, triggerAutoCloudSync]
   );
 
-  const deleteLedgerEntry = useCallback(
-    async (entryId: string) => {
-      const nextLedger = ledgerEntries.filter((e) => e.id !== entryId);
-      setLedgerEntries(nextLedger);
-      const tasks: Promise<void>[] = [
-        storageRepository.saveLedgerEntries(nextLedger),
-      ];
+  /**
+   * 修改收支账本流水记录，并自动双向联动：
+   * - 若关联在车客户：同步更新客户的 startDate（如补改 colab 精确上车时间）、续费到期日、收款价与币种、备注
+   * - 若关联已下车历史记录（客户档案 → 历史已完结）：同步更新开始/结束日期、退费/实收金额、币种、服务项目与备注
+   * - 若关联在用 AI 账号或平台退回余额池流水：同步更新账号成本/到期日与平台余额抵扣/退回记录
+   */
+  const updateLedgerEntry = useCallback(
+    async (entryId: string, patch: UpdateLedgerEntryPatch) => {
+      const existing = ledgerEntries.find((e) => e.id === entryId);
+      if (!existing) return;
 
-      // 若删除的是曾使用平台退回余额抵扣的支出单，同步回滚释放对应的 credit_use 抵扣记录
-      const hasLinkedCreditUse = platformBalanceRecords.some(
-        (r) => r.type === 'credit_use' && r.linkedLedgerEntryId === entryId
+      const nowIso = new Date().toISOString();
+      const nextType = patch.type ?? existing.type;
+      const nextDate = isValidDateString(patch.date)
+        ? patch.date.trim()
+        : existing.date;
+      const nextPeriodEnd =
+        patch.periodEndDate !== undefined
+          ? patch.periodEndDate && isValidDateString(patch.periodEndDate)
+            ? patch.periodEndDate.trim()
+            : undefined
+          : existing.periodEndDate;
+
+      const safeOrig = Math.max(
+        0,
+        Number(
+          (Number.isFinite(patch.originalAmount)
+            ? patch.originalAmount
+            : existing.originalAmount ?? existing.amount
+          ).toFixed(2)
+        )
       );
-      let nextPlatformBalances: PlatformBalanceRecord[] | undefined;
-      if (hasLinkedCreditUse) {
-        nextPlatformBalances = platformBalanceRecords.filter(
-          (r) => !(r.type === 'credit_use' && r.linkedLedgerEntryId === entryId)
+
+      let nextAmount = safeOrig;
+      let nextRefundAmount: number | undefined;
+      let nextRefundDate: string | undefined;
+      let nextCreditUsed: number | undefined;
+      let nextNewRecharge: number | undefined;
+      let nextPlatRefundAmount: number | undefined;
+      let nextPlatRefundDate: string | undefined;
+      let nextStatus: LedgerServiceStatus | undefined =
+        patch.serviceStatus ?? existing.serviceStatus;
+
+      if (nextType === 'income') {
+        const rawRef =
+          patch.refundAmount !== undefined
+            ? patch.refundAmount
+            : existing.refundAmount ?? 0;
+        const allowRefund =
+          nextStatus === 'early_ended' ||
+          (patch.refundAmount !== undefined && patch.refundAmount > 0);
+        const safeRef = allowRefund
+          ? Math.max(0, Number((Number.isFinite(rawRef) ? rawRef : 0).toFixed(2)))
+          : 0;
+        nextRefundAmount = safeRef > 0 ? safeRef : 0;
+        if (safeRef > 0) {
+          nextStatus = 'early_ended';
+          nextRefundDate =
+            patch.refundDate && isValidDateString(patch.refundDate)
+              ? patch.refundDate.trim()
+              : nextPeriodEnd || existing.refundDate || nextDate;
+        } else if (nextStatus === 'early_ended' && patch.serviceStatus !== 'early_ended') {
+          nextStatus = 'completed';
+        }
+        nextAmount = Math.max(0, Number((safeOrig - safeRef).toFixed(2)));
+      } else {
+        const rawCred =
+          patch.platformCreditUsed !== undefined
+            ? patch.platformCreditUsed
+            : existing.platformCreditUsed ?? 0;
+        const safeCred = Math.max(
+          0,
+          Math.min(
+            safeOrig,
+            Number((Number.isFinite(rawCred) ? rawCred : 0).toFixed(2))
+          )
         );
-        setPlatformBalanceRecords(nextPlatformBalances);
-        tasks.push(
-          storageRepository.savePlatformBalanceRecords(nextPlatformBalances)
+        const newRecharge = Math.max(
+          0,
+          Number((safeOrig - safeCred).toFixed(2))
         );
+        nextCreditUsed = safeCred > 0 ? safeCred : undefined;
+        nextNewRecharge = safeCred > 0 ? newRecharge : undefined;
+        nextAmount = newRecharge;
+
+        const rawPlatRef =
+          patch.platformRefundAmount !== undefined
+            ? patch.platformRefundAmount
+            : existing.platformRefundAmount ?? 0;
+        const safePlatRef = Math.max(
+          0,
+          Number((Number.isFinite(rawPlatRef) ? rawPlatRef : 0).toFixed(2))
+        );
+        if (safePlatRef > 0) {
+          nextPlatRefundAmount = safePlatRef;
+          nextPlatRefundDate =
+            patch.platformRefundDate &&
+            isValidDateString(patch.platformRefundDate)
+              ? patch.platformRefundDate.trim()
+              : nextPeriodEnd || existing.platformRefundDate || nextDate;
+          if (nextStatus !== 'in_progress') {
+            nextStatus = 'early_ended';
+          }
+        } else if (
+          existing.platformRefundAmount &&
+          existing.platformRefundAmount > 0 &&
+          nextStatus === 'early_ended'
+        ) {
+          nextStatus = 'completed';
+        }
       }
 
-      await Promise.all(tasks);
-      triggerAutoCloudSync({
-        nextAccounts: accounts,
+      const nextServiceType =
+        patch.serviceType !== undefined
+          ? patch.serviceType
+          : existing.serviceType;
+      const nextProduct =
+        patch.product !== undefined
+          ? patch.product
+          : nextServiceType
+          ? SERVICE_CATALOG[nextServiceType].product
+          : existing.product;
+
+      const isManualCategory =
+        existing.category === 'manual_income' ||
+        existing.category === 'manual_expense';
+      const nextCategory = isManualCategory
+        ? nextType === 'income'
+          ? 'manual_income'
+          : 'manual_expense'
+        : existing.category;
+
+      const nextCustSnap =
+        patch.customerNote !== undefined || existing.customerSnapshot
+          ? {
+              ...existing.customerSnapshot,
+              note:
+                patch.customerNote !== undefined
+                  ? patch.customerNote.trim() || undefined
+                  : existing.customerSnapshot?.note,
+            }
+          : undefined;
+
+      const updatedEntry: LedgerEntry = {
+        ...existing,
+        type: nextType,
+        category: nextCategory,
+        serviceStatus: nextStatus,
+        date: nextDate,
+        periodEndDate: nextPeriodEnd,
+        amount: nextAmount,
+        originalAmount: safeOrig,
+        refundAmount: nextType === 'income' ? nextRefundAmount : undefined,
+        refundDate: nextType === 'income' ? nextRefundDate : undefined,
+        platformCreditUsed: nextType === 'expense' ? nextCreditUsed : undefined,
+        newRechargeAmount: nextType === 'expense' ? nextNewRecharge : undefined,
+        platformRefundAmount:
+          nextType === 'expense' ? nextPlatRefundAmount : undefined,
+        platformRefundDate:
+          nextType === 'expense' ? nextPlatRefundDate : undefined,
+        currency: patch.currency,
+        product: nextProduct,
+        serviceType: nextServiceType,
+        customerSnapshot: nextCustSnap,
+        title: patch.title.trim() || existing.title,
+        subtitle:
+          patch.subtitle !== undefined
+            ? patch.subtitle.trim() || undefined
+            : syncSubtitlePeriodRange(existing.subtitle, {
+                startDate: nextDate,
+                endDate: nextPeriodEnd,
+                serviceName: nextServiceType
+                  ? SERVICE_CATALOG[nextServiceType].name
+                  : undefined,
+                accountLabel:
+                  existing.accountAlias ||
+                  existing.accountEmail ||
+                  existing.accountLabel,
+              }),
+      };
+
+      const nextLedger = ledgerEntries.map((e) =>
+        e.id === entryId ? updatedEntry : e
+      );
+
+      // 1. 联动更新已下车客户历史记录（客户档案 → 历史已完结）
+      let historyChanged = false;
+      const singleOrigHistMatchId =
+        existing.customerId &&
+        nextStatus !== 'in_progress' &&
+        !customerHistory.some((h) => h.ledgerEntryId === entryId)
+          ? (() => {
+              const candidates = customerHistory.filter(
+                (h) =>
+                  !h.ledgerEntryId &&
+                  h.originalCustomerId === existing.customerId
+              );
+              return candidates.length === 1 ? candidates[0].id : null;
+            })()
+          : null;
+
+      const nextHistory = customerHistory.map((h) => {
+        const isLinked =
+          h.ledgerEntryId === entryId ||
+          (singleOrigHistMatchId !== null && h.id === singleOrigHistMatchId);
+        if (!isLinked || nextType !== 'income') return h;
+        historyChanged = true;
+
+        const effEnd = nextPeriodEnd || h.effectiveEndDate || h.offboardDate;
+        const safeRef = nextRefundAmount ?? 0;
+        const nextMode: 'normal' | 'early' =
+          safeRef > 0 || nextStatus === 'early_ended' ? 'early' : 'normal';
+        const resolvedSvc = nextServiceType ?? h.serviceType;
+
+        return {
+          ...h,
+          ledgerEntryId: entryId,
+          startDate: nextDate,
+          offboardDate: effEnd,
+          effectiveEndDate: effEnd,
+          plannedExpiryDate:
+            nextMode === 'normal' && !isAccountBoundService(resolvedSvc)
+              ? effEnd
+              : h.plannedExpiryDate,
+          offboardMode: nextMode,
+          originalPrice: safeOrig,
+          refundAmount: safeRef,
+          netPrice: nextAmount,
+          currency: patch.currency,
+          serviceType: resolvedSvc,
+          product: SERVICE_CATALOG[resolvedSvc].product,
+          note:
+            patch.customerNote !== undefined
+              ? patch.customerNote.trim() || undefined
+              : h.note,
+        };
+      });
+
+      // 2. 联动更新当前在车客户 / 在用 AI 账号
+      let accountsChanged = false;
+      const nextAccounts = accounts.map((acc) => {
+        let thisAccChanged = false;
+        let nextAccPrice = acc.price;
+        let nextAccCurrency = acc.currency;
+        let nextAccRenewal = acc.renewalDate;
+
+        if (nextType === 'expense' && acc.activeLedgerEntryId === entryId) {
+          thisAccChanged = true;
+          nextAccPrice = safeOrig;
+          nextAccCurrency = patch.currency;
+          if (
+            patch.syncActiveAccountRenewal !== false &&
+            nextPeriodEnd &&
+            isValidDateString(nextPeriodEnd)
+          ) {
+            nextAccRenewal = nextPeriodEnd;
+          }
+        }
+
+        const nextServices = acc.services.map((svc) => {
+          let svcChanged = false;
+          const nextCusts = svc.customers.map((c) => {
+            const isLinkedActiveCust =
+              nextType === 'income' &&
+              (c.activeLedgerEntryId === entryId ||
+                (!c.activeLedgerEntryId &&
+                  existing.customerId === c.id &&
+                  nextStatus === 'in_progress'));
+            if (!isLinkedActiveCust) return c;
+
+            svcChanged = true;
+            thisAccChanged = true;
+            const bound = isAccountBoundService(svc.type);
+            const shouldUpdateCustStart =
+              existing.category === 'customer_onboard' ||
+              !c.startDate ||
+              c.startDate === existing.date;
+            const updatedCustStart = shouldUpdateCustStart
+              ? nextDate
+              : c.startDate;
+            const updatedCustRenewal =
+              !bound && nextPeriodEnd && isValidDateString(nextPeriodEnd)
+                ? nextPeriodEnd
+                : c.renewalDate;
+            const updatedNote =
+              patch.customerNote !== undefined
+                ? patch.customerNote.trim() || undefined
+                : c.note;
+            const norm = normalizeCustomerIdentityDraft({
+              wechatNickname: c.wechatNickname,
+              wechatId: c.wechatId,
+              phone: c.phone,
+              note: updatedNote,
+              googleEmails: c.googleEmails,
+              name: c.name,
+            });
+
+            return {
+              ...c,
+              ...norm,
+              activeLedgerEntryId: entryId,
+              startDate: updatedCustStart,
+              renewalDate: updatedCustRenewal,
+              price: safeOrig,
+              currency: patch.currency,
+            };
+          });
+
+          return svcChanged ? { ...svc, customers: nextCusts } : svc;
+        });
+
+        if (!thisAccChanged) return acc;
+        accountsChanged = true;
+        return {
+          ...acc,
+          price: nextAccPrice,
+          currency: nextAccCurrency,
+          renewalDate: nextAccRenewal,
+          services: nextServices,
+          updatedAt: nowIso,
+        };
+      });
+
+      // 3. 联动更新平台退回余额池关联流水（credit_use / refund_in）
+      let platBalancesChanged = false;
+      const nextPlatformBalances: PlatformBalanceRecord[] = [];
+      for (const rec of platformBalanceRecords) {
+        if (rec.linkedLedgerEntryId !== entryId) {
+          nextPlatformBalances.push(rec);
+          continue;
+        }
+        if (rec.type === 'credit_use') {
+          platBalancesChanged = true;
+          if (nextCreditUsed && nextCreditUsed > 0) {
+            nextPlatformBalances.push({
+              ...rec,
+              amount: nextCreditUsed,
+              currency: patch.currency,
+              date: nextDate,
+            });
+          }
+        } else if (rec.type === 'refund_in') {
+          platBalancesChanged = true;
+          if (nextPlatRefundAmount && nextPlatRefundAmount > 0) {
+            nextPlatformBalances.push({
+              ...rec,
+              amount: nextPlatRefundAmount,
+              currency: patch.currency,
+              date: nextPlatRefundDate || rec.date,
+            });
+          }
+        } else {
+          nextPlatformBalances.push(rec);
+        }
+      }
+
+      // 4. 联动更新已退出 AI 账号历史绑定记录的末期起止时间
+      let bindingsChanged = false;
+      const nextChannelBindings =
+        nextType === 'expense'
+          ? platformChannelBindings.map((b) => {
+              const isLinked =
+                b.linkedLedgerEntryId === entryId ||
+                (!b.linkedLedgerEntryId &&
+                  b.product === existing.product &&
+                  b.accountEmail.trim().toLowerCase() ===
+                    (existing.accountEmail || '').trim().toLowerCase() &&
+                  (existing.periodEndDate === b.exitDate ||
+                    existing.platformRefundDate === b.exitDate));
+              if (!isLinked) return b;
+              bindingsChanged = true;
+              const nextExit =
+                nextPeriodEnd &&
+                (b.exitMode === 'early' || existing.periodEndDate === b.exitDate)
+                  ? nextPeriodEnd
+                  : b.exitDate;
+              return {
+                ...b,
+                linkedLedgerEntryId: entryId,
+                lastCycleStartDate: nextDate,
+                exitDate: nextExit,
+              };
+            })
+          : platformChannelBindings;
+
+      if (
+        accountsChanged ||
+        historyChanged ||
+        platBalancesChanged ||
+        bindingsChanged
+      ) {
+        await persistAccounts(accountsChanged ? nextAccounts : accounts, {
+          nextLedger,
+          nextHistory: historyChanged ? nextHistory : undefined,
+          nextPlatformBalances: platBalancesChanged
+            ? nextPlatformBalances
+            : undefined,
+          nextChannelBindings: bindingsChanged
+            ? nextChannelBindings
+            : undefined,
+        });
+      } else {
+        setLedgerEntries(nextLedger);
+        await storageRepository.saveLedgerEntries(nextLedger);
+        triggerAutoCloudSync({ nextAccounts: accounts, nextLedger });
+      }
+    },
+    [
+      accounts,
+      customerHistory,
+      ledgerEntries,
+      platformBalanceRecords,
+      platformChannelBindings,
+      persistAccounts,
+      triggerAutoCloudSync,
+    ]
+  );
+
+  /**
+   * 修改客户档案下的「历史已完结」归档记录，并自动双向同步至收支账本关联流水
+   */
+  const updateCustomerHistoryRecord = useCallback(
+    async (historyId: string, patch: UpdateCustomerHistoryPatch) => {
+      const target = customerHistory.find((h) => h.id === historyId);
+      if (!target) return;
+
+      const nowIso = new Date().toISOString();
+      const safeStart = isValidDateString(patch.startDate)
+        ? patch.startDate.trim()
+        : target.startDate || target.offboardDate;
+      const safeEnd = isValidDateString(patch.endDate)
+        ? patch.endDate.trim()
+        : target.effectiveEndDate || target.offboardDate;
+      const safeOrig = Math.max(
+        0,
+        Number(
+          (Number.isFinite(patch.originalPrice)
+            ? patch.originalPrice
+            : target.originalPrice
+          ).toFixed(2)
+        )
+      );
+      const safeRefund =
+        patch.offboardMode === 'early'
+          ? Math.max(
+              0,
+              Number(
+                (Number.isFinite(patch.refundAmount)
+                  ? patch.refundAmount
+                  : target.refundAmount
+                ).toFixed(2)
+              )
+            )
+          : 0;
+      const netPrice = Math.max(
+        0,
+        Number((safeOrig - safeRefund).toFixed(2))
+      );
+      const cleanNote = patch.note?.trim() || undefined;
+      const nextProd = SERVICE_CATALOG[patch.serviceType].product;
+      const svcMeta = SERVICE_CATALOG[patch.serviceType];
+      const accLabel = target.accountAlias || target.accountEmail;
+
+      let resolvedLedgerId = target.ledgerEntryId;
+      let nextLedger: LedgerEntry[] | undefined;
+
+      const linkedIdx = resolvedLedgerId
+        ? ledgerEntries.findIndex((e) => e.id === resolvedLedgerId)
+        : -1;
+
+      if (linkedIdx >= 0) {
+        const existing = ledgerEntries[linkedIdx];
+        const updatedEntry: LedgerEntry = {
+          ...existing,
+          serviceStatus:
+            patch.offboardMode === 'early' && safeRefund > 0
+              ? 'early_ended'
+              : 'completed',
+          date: safeStart,
+          periodEndDate: safeEnd,
+          originalAmount: safeOrig,
+          refundAmount: patch.offboardMode === 'early' ? safeRefund : 0,
+          refundDate:
+            patch.offboardMode === 'early' && safeRefund > 0
+              ? safeEnd
+              : undefined,
+          amount: netPrice,
+          currency: patch.currency,
+          product: nextProd,
+          serviceType: patch.serviceType,
+          customerSnapshot: {
+            ...existing.customerSnapshot,
+            wechatNickname:
+              target.wechatNickname ?? existing.customerSnapshot?.wechatNickname,
+            wechatId: target.wechatId ?? existing.customerSnapshot?.wechatId,
+            phone: target.phone ?? existing.customerSnapshot?.phone,
+            note: cleanNote,
+            googleEmails:
+              target.googleEmails ?? existing.customerSnapshot?.googleEmails,
+          },
+          subtitle: `${svcMeta.name} · ${safeStart} → ${safeEnd} (${accLabel})`,
+        };
+        nextLedger = ledgerEntries.map((e, idx) =>
+          idx === linkedIdx ? updatedEntry : e
+        );
+      } else if (patch.recreateMissingLedger) {
+        const newLedgerId = generateId('led');
+        resolvedLedgerId = newLedgerId;
+        const custName = getCustomerDisplayName({
+          ...target,
+          note: cleanNote,
+        });
+        const createdEntry: LedgerEntry = {
+          id: newLedgerId,
+          type: 'income',
+          category:
+            patch.offboardMode === 'early'
+              ? 'customer_offboard_early'
+              : 'customer_offboard_normal',
+          serviceStatus:
+            patch.offboardMode === 'early' && safeRefund > 0
+              ? 'early_ended'
+              : 'completed',
+          date: safeStart,
+          periodEndDate: safeEnd,
+          createdAt: nowIso,
+          amount: netPrice,
+          originalAmount: safeOrig,
+          refundAmount: patch.offboardMode === 'early' ? safeRefund : 0,
+          refundDate:
+            patch.offboardMode === 'early' && safeRefund > 0
+              ? safeEnd
+              : undefined,
+          currency: patch.currency,
+          product: nextProd,
+          accountId: target.accountId,
+          accountLabel: accLabel,
+          accountEmail: target.accountEmail,
+          accountAlias: target.accountAlias,
+          serviceType: patch.serviceType,
+          customerId: target.originalCustomerId,
+          archiveId: target.archiveId,
+          customerSnapshot: {
+            wechatNickname: target.wechatNickname,
+            wechatId: target.wechatId,
+            phone: target.phone,
+            note: cleanNote,
+            googleEmails: target.googleEmails,
+          },
+          title: `${custName} · 上车收款`,
+          subtitle: `${svcMeta.name} · ${safeStart} → ${safeEnd} (${accLabel})`,
+        };
+        nextLedger = [createdEntry, ...ledgerEntries];
+      }
+
+      const normIdentity = normalizeCustomerIdentityDraft({
+        wechatNickname: target.wechatNickname,
+        wechatId: target.wechatId,
+        phone: target.phone,
+        note: cleanNote,
+        googleEmails: target.googleEmails,
+        name: target.name,
+      });
+
+      const updatedHistoryRec: CustomerHistoryRecord = {
+        ...target,
+        ...normIdentity,
+        product: nextProd,
+        serviceType: patch.serviceType,
+        startDate: safeStart,
+        offboardDate: safeEnd,
+        effectiveEndDate: safeEnd,
+        plannedExpiryDate:
+          patch.offboardMode === 'normal' &&
+          !isAccountBoundService(patch.serviceType)
+            ? safeEnd
+            : target.plannedExpiryDate,
+        offboardMode: patch.offboardMode,
+        originalPrice: safeOrig,
+        refundAmount: safeRefund,
+        netPrice,
+        currency: patch.currency,
+        ledgerEntryId: resolvedLedgerId,
+      };
+
+      const nextHistory = customerHistory.map((h) =>
+        h.id === historyId ? updatedHistoryRec : h
+      );
+
+      await persistAccounts(accounts, {
+        nextHistory,
         nextLedger,
-        nextPlatformBalances,
       });
     },
-    [accounts, ledgerEntries, platformBalanceRecords, triggerAutoCloudSync]
+    [accounts, customerHistory, ledgerEntries, persistAccounts]
+  );
+
+  const deleteCustomerHistoryRecord = useCallback(
+    async (
+      historyId: string,
+      options?: { alsoDeleteLedgerEntry?: boolean }
+    ) => {
+      const target = customerHistory.find((h) => h.id === historyId);
+      if (!target) return;
+      const nextHistory = customerHistory.filter((h) => h.id !== historyId);
+      const shouldDelLedger =
+        options?.alsoDeleteLedgerEntry !== false && Boolean(target.ledgerEntryId);
+      const nextLedger = shouldDelLedger
+        ? ledgerEntries.filter((e) => e.id !== target.ledgerEntryId)
+        : undefined;
+
+      await persistAccounts(accounts, {
+        nextHistory,
+        nextLedger,
+      });
+    },
+    [accounts, customerHistory, ledgerEntries, persistAccounts]
+  );
+
+  const deleteLedgerEntry = useCallback(
+    async (
+      entryId: string,
+      options?: { alsoDeleteCustomerHistory?: boolean }
+    ) => {
+      const nextLedger = ledgerEntries.filter((e) => e.id !== entryId);
+
+      // 清理在用账号或在车客户上指向该已删账单的 activeLedgerEntryId
+      let accountsChanged = false;
+      const nextAccounts = accounts.map((acc) => {
+        let changed = false;
+        let nextAccLedgerId = acc.activeLedgerEntryId;
+        if (nextAccLedgerId === entryId) {
+          nextAccLedgerId = undefined;
+          changed = true;
+        }
+        const nextSvcs = acc.services.map((svc) => {
+          let svcChanged = false;
+          const nextCusts = svc.customers.map((c) => {
+            if (c.activeLedgerEntryId !== entryId) return c;
+            svcChanged = true;
+            changed = true;
+            return { ...c, activeLedgerEntryId: undefined };
+          });
+          return svcChanged ? { ...svc, customers: nextCusts } : svc;
+        });
+        if (!changed) return acc;
+        accountsChanged = true;
+        return {
+          ...acc,
+          activeLedgerEntryId: nextAccLedgerId,
+          services: nextSvcs,
+        };
+      });
+
+      // 同步处理关联客户下车历史记录
+      let historyChanged = false;
+      const nextHistory = options?.alsoDeleteCustomerHistory
+        ? customerHistory.filter((h) => {
+            if (h.ledgerEntryId === entryId) {
+              historyChanged = true;
+              return false;
+            }
+            return true;
+          })
+        : customerHistory.map((h) => {
+            if (h.ledgerEntryId === entryId) {
+              historyChanged = true;
+              return { ...h, ledgerEntryId: undefined };
+            }
+            return h;
+          });
+
+      // 若删除的是曾使用平台退回余额抵扣或退回平台的账单，同步回滚释放对应的平台余额池记录
+      const hasLinkedPlatBal = platformBalanceRecords.some(
+        (r) => r.linkedLedgerEntryId === entryId
+      );
+      const nextPlatformBalances = hasLinkedPlatBal
+        ? platformBalanceRecords.filter(
+            (r) => r.linkedLedgerEntryId !== entryId
+          )
+        : undefined;
+
+      // 清理已退出账号绑定记录上指向已删账单的 linkedLedgerEntryId（保留已有 lastCycleStartDate）
+      let bindingsChanged = false;
+      const deletedEntry = ledgerEntries.find((e) => e.id === entryId);
+      const nextChannelBindings = platformChannelBindings.map((b) => {
+        if (b.linkedLedgerEntryId !== entryId) return b;
+        bindingsChanged = true;
+        return {
+          ...b,
+          lastCycleStartDate: b.lastCycleStartDate || deletedEntry?.date,
+          linkedLedgerEntryId: undefined,
+        };
+      });
+
+      if (
+        accountsChanged ||
+        historyChanged ||
+        nextPlatformBalances ||
+        bindingsChanged
+      ) {
+        await persistAccounts(accountsChanged ? nextAccounts : accounts, {
+          nextLedger,
+          nextHistory: historyChanged ? nextHistory : undefined,
+          nextPlatformBalances,
+          nextChannelBindings: bindingsChanged
+            ? nextChannelBindings
+            : undefined,
+        });
+      } else {
+        setLedgerEntries(nextLedger);
+        await storageRepository.saveLedgerEntries(nextLedger);
+        triggerAutoCloudSync({
+          nextAccounts: accounts,
+          nextLedger,
+        });
+      }
+    },
+    [
+      accounts,
+      customerHistory,
+      ledgerEntries,
+      platformBalanceRecords,
+      platformChannelBindings,
+      persistAccounts,
+      triggerAutoCloudSync,
+    ]
   );
 
   /**
@@ -3887,7 +4932,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       acceptAllUnmatchedMultiToArchive,
       applyServiceSyncSuggestions,
       addManualLedgerEntry,
+      updateLedgerEntry,
       deleteLedgerEntry,
+      updateCustomerHistoryRecord,
+      deleteCustomerHistoryRecord,
       commitInteractiveBackfill,
       loginOrRegisterCloud,
       logoutCloud,
@@ -3956,7 +5004,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       acceptAllUnmatchedMultiToArchive,
       applyServiceSyncSuggestions,
       addManualLedgerEntry,
+      updateLedgerEntry,
       deleteLedgerEntry,
+      updateCustomerHistoryRecord,
+      deleteCustomerHistoryRecord,
       commitInteractiveBackfill,
       loginOrRegisterCloud,
       logoutCloud,

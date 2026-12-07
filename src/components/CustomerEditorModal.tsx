@@ -1302,15 +1302,76 @@ export const CustomerEditorModal: React.FC<CustomerEditorModalProps> = ({
               )}
             </View>
           ) : (
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>
-                客户续费到期日（点击展开日历或左右微调）*
-              </Text>
-              <DatePickerField
-                value={renewalDate}
-                onChange={setRenewalDate}
-                accentColor={prodMeta.accent}
-              />
+            <View style={{ gap: 10 }}>
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>
+                  客户续费到期日（点击展开日历或左右微调）*
+                </Text>
+                <DatePickerField
+                  value={renewalDate}
+                  onChange={setRenewalDate}
+                  accentColor={prodMeta.accent}
+                />
+              </View>
+
+              {!hasStartDate ? (
+                <Pressable
+                  onPress={() => {
+                    triggerSelectionHaptic();
+                    setHasStartDate(true);
+                    const linkedBill = customer?.activeLedgerEntryId
+                      ? ledgerEntries.find(
+                          (e) => e.id === customer.activeLedgerEntryId
+                        )
+                      : null;
+                    setStartDate(
+                      linkedBill?.date ||
+                        inferInitialCycleStartDate({
+                          expiryDate: renewalDate,
+                          isAccountBound: false,
+                        })
+                    );
+                  }}
+                  style={styles.enableStartDateBtn}
+                >
+                  <Ionicons
+                    name="calendar-outline"
+                    size={15}
+                    color={prodMeta.accent}
+                  />
+                  <Text
+                    style={[
+                      styles.enableStartDateText,
+                      { color: prodMeta.accent },
+                    ]}
+                  >
+                    指定精确上车/记账起算日期（选填，修改后同步收支账本）
+                  </Text>
+                </Pressable>
+              ) : (
+                <View style={styles.fieldGroup}>
+                  <View style={styles.priceLabelRow}>
+                    <Text style={styles.label}>
+                      本期上车 / 记账起算日（同步收支账本）
+                    </Text>
+                    <Pressable
+                      hitSlop={6}
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        setHasStartDate(false);
+                      }}
+                    >
+                      <Text style={styles.clearStartLink}>恢复默认推算</Text>
+                    </Pressable>
+                  </View>
+                  <DatePickerField
+                    value={startDate}
+                    onChange={setStartDate}
+                    accentColor={prodMeta.accent}
+                    mode="event"
+                  />
+                </View>
+              )}
             </View>
           )}
 

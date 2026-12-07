@@ -32,6 +32,7 @@ import {
   getElapsedDaysSinceExit,
   isValidDateString,
   parseDateString,
+  resolveExitedBindingCycleInfo,
   toDateString,
 } from '../utils/formatters';
 import {
@@ -66,6 +67,7 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
     accounts,
     platformSummaries,
     platformBalanceRecords,
+    ledgerEntries,
     currencySettings,
     toggleDisplayCurrency,
     addManualPlatformRefund,
@@ -172,13 +174,16 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
         const elapsed = oldBind
           ? getElapsedDaysSinceExit(oldBind.exitDate)
           : null;
+        const oldCycle = oldBind
+          ? resolveExitedBindingCycleInfo(oldBind, ledgerEntries)
+          : null;
         const ch = CHANNEL_CATALOG[slot.channel];
         return {
           value: `${slot.product}::${slot.channel}`,
           label: ch.label,
           subtitle:
-            count === 0 && oldBind
-              ? `原绑 ${oldBind.accountEmail} (${oldBind.exitDate}退出)`
+            count === 0 && oldBind && oldCycle
+              ? `原绑 ${oldBind.accountEmail} (${oldCycle.compactLabel})`
               : ch.subtitle,
           logo: ch.logo,
           badgeText:
@@ -187,12 +192,12 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
               : oldBind && elapsed
               ? `旧绑·${elapsed.shortLabel}`
               : '空闲可开',
-          badgeBg: count > 0 ? '#EEF2FF' : oldBind ? '#FEF3C7' : '#ECFDF5',
-          badgeColor: count > 0 ? '#4F46E5' : oldBind ? '#B45309' : '#059669',
-        };
-      }),
-    [boundAccounts, exitedBindings]
-  );
+            badgeBg: count > 0 ? '#EEF2FF' : oldBind ? '#FEF3C7' : '#ECFDF5',
+            badgeColor: count > 0 ? '#4F46E5' : oldBind ? '#B45309' : '#059669',
+          };
+        }),
+      [boundAccounts, exitedBindings, ledgerEntries]
+    );
 
   const currencyOptions = useMemo<DropdownOption<CurrencyCode>[]>(
     () =>
@@ -488,24 +493,28 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
                   bind.product
                 );
                 const elapsed = getElapsedDaysSinceExit(bind.exitDate);
+                const cycle = resolveExitedBindingCycleInfo(
+                  bind,
+                  ledgerEntries
+                );
                 return (
                   <View
                     key={bind.id}
                     style={[
-                      styles.recordRow,
+                      styles.bindCardRow,
                       isVoided && styles.voidedRecordRow,
                     ]}
                   >
-                    <Image
-                      source={chMeta.logo}
-                      style={[
-                        styles.bindChLogo,
-                        isVoided && { opacity: 0.45 },
-                      ]}
-                      resizeMode="contain"
-                    />
-                    <View style={styles.recTextCol}>
-                      <View style={styles.recTopLine}>
+                    <View style={styles.bindTopRow}>
+                      <View style={styles.bindLeftTitle}>
+                        <Image
+                          source={chMeta.logo}
+                          style={[
+                            styles.bindChLogo,
+                            isVoided && { opacity: 0.45 },
+                          ]}
+                          resizeMode="contain"
+                        />
                         <Text
                           numberOfLines={1}
                           style={[
@@ -515,106 +524,110 @@ export const PlatformBalanceModal: React.FC<PlatformBalanceModalProps> = ({
                         >
                           {bind.accountAlias || bind.accountEmail}
                         </Text>
-                        <View
+                        <Text style={styles.bindTierChip}>{bind.tier}</Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.recTypePill,
+                          isVoided ? styles.pillVoid : styles.pillBindActive,
+                        ]}
+                      >
+                        <Text
                           style={[
-                            styles.recTypePill,
-                            isVoided ? styles.pillVoid : styles.pillBindActive,
+                            styles.recTypePillText,
+                            { color: isVoided ? '#64748B' : '#92400E' },
                           ]}
                         >
-                          <Text
-                            style={[
-                              styles.recTypePillText,
-                              { color: isVoided ? '#64748B' : '#92400E' },
-                            ]}
-                          >
-                            {isVoided
-                              ? '已作废'
-                              : `绑定中·${elapsed.shortLabel}`}
-                          </Text>
-                        </View>
+                          {isVoided
+                            ? '已作废'
+                            : `绑定中·${elapsed.shortLabel}`}
+                        </Text>
                       </View>
-                      <Text numberOfLines={1} style={styles.recSub}>
-                        {bind.exitDate}退出 · {chMeta.label}
+                    </View>
+
+                    <View style={styles.bindBottomRow}>
+                      <Text style={[styles.recSub, { flex: 1 }]}>
+                        {cycle.periodLabel} · {chMeta.label}
                         {bind.platformType === 'google_play' && bind.paymentCard
                           ? ` · 💳${bind.paymentCard}`
                           : ''}
                         {bind.accountAlias ? ` · ${bind.accountEmail}` : ''}
                       </Text>
-                    </View>
 
-                    <View style={styles.bindRightBtns}>
-                      {!isVoided ? (
-                        <>
-                          {onRequestCreateAccountWithCredit && (
+                      <View style={styles.bindRightBtns}>
+                        {!isVoided ? (
+                          <>
+                            {onRequestCreateAccountWithCredit && (
+                              <Pressable
+                                hitSlop={5}
+                                onPress={() => {
+                                  triggerSelectionHaptic();
+                                  onClose();
+                                  setTimeout(() => {
+                                    onRequestCreateAccountWithCredit({
+                                      product: bind.product,
+                                      platformType: bind.platformType,
+                                      platformAccount: bind.platformAccount,
+                                      subscriptionChannel:
+                                        bind.subscriptionChannel,
+                                      accountEmail: bind.accountEmail,
+                                      alias: bind.accountAlias,
+                                      tier: bind.tier,
+                                      price: bind.price,
+                                      currency: bind.currency,
+                                      paymentCard: bind.paymentCard,
+                                      reopenBindingId: bind.id,
+                                      preferUsePlatformCredit: hasAvailable,
+                                    });
+                                  }, 210);
+                                }}
+                                style={styles.bindReopenBtn}
+                              >
+                                <Text style={styles.bindReopenBtnText}>
+                                  原路重开
+                                </Text>
+                              </Pressable>
+                            )}
                             <Pressable
                               hitSlop={5}
                               onPress={() => {
                                 triggerSelectionHaptic();
-                                onClose();
-                                setTimeout(() => {
-                                  onRequestCreateAccountWithCredit({
-                                    product: bind.product,
-                                    platformType: bind.platformType,
-                                    platformAccount: bind.platformAccount,
-                                    subscriptionChannel:
-                                      bind.subscriptionChannel,
-                                    accountEmail: bind.accountEmail,
-                                    alias: bind.accountAlias,
-                                    tier: bind.tier,
-                                    price: bind.price,
-                                    currency: bind.currency,
-                                    paymentCard: bind.paymentCard,
-                                    reopenBindingId: bind.id,
-                                    preferUsePlatformCredit: hasAvailable,
-                                  });
-                                }, 210);
+                                setPlatformChannelBindingStatus(
+                                  bind.id,
+                                  'voided'
+                                );
                               }}
-                              style={styles.bindReopenBtn}
+                              style={styles.bindVoidBtn}
                             >
-                              <Text style={styles.bindReopenBtnText}>
-                                原路重开
-                              </Text>
+                              <Text style={styles.bindVoidBtnText}>设作废</Text>
                             </Pressable>
-                          )}
-                          <Pressable
-                            hitSlop={5}
-                            onPress={() => {
-                              triggerSelectionHaptic();
-                              setPlatformChannelBindingStatus(
-                                bind.id,
-                                'voided'
-                              );
-                            }}
-                            style={styles.bindVoidBtn}
-                          >
-                            <Text style={styles.bindVoidBtnText}>设作废</Text>
-                          </Pressable>
-                        </>
-                      ) : (
-                        <>
-                          <Pressable
-                            hitSlop={5}
-                            onPress={() => {
-                              triggerSelectionHaptic();
-                              setPlatformChannelBindingStatus(
-                                bind.id,
-                                'active'
-                              );
-                            }}
-                          >
-                            <Text style={styles.restoreLink}>恢复</Text>
-                          </Pressable>
-                          <Pressable
-                            hitSlop={5}
-                            onPress={() => {
-                              triggerSelectionHaptic();
-                              deletePlatformChannelBinding(bind.id);
-                            }}
-                          >
-                            <Text style={styles.delRecordLink}>删除</Text>
-                          </Pressable>
-                        </>
-                      )}
+                          </>
+                        ) : (
+                          <>
+                            <Pressable
+                              hitSlop={5}
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                setPlatformChannelBindingStatus(
+                                  bind.id,
+                                  'active'
+                                );
+                              }}
+                            >
+                              <Text style={styles.restoreLink}>恢复</Text>
+                            </Pressable>
+                            <Pressable
+                              hitSlop={5}
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                deletePlatformChannelBinding(bind.id);
+                              }}
+                            >
+                              <Text style={styles.delRecordLink}>删除</Text>
+                            </Pressable>
+                          </>
+                        )}
+                      </View>
                     </View>
                   </View>
                 );
@@ -1009,9 +1022,46 @@ const styles = StyleSheet.create({
     textDecorationLine: 'line-through',
   },
   bindChLogo: {
-    width: 20,
-    height: 20,
+    width: 18,
+    height: 18,
+    borderRadius: 4.5,
+  },
+  bindCardRow: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9.5,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 5,
+  },
+  bindTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  bindLeftTitle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  bindTierChip: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: THEME.textSecondary,
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
     borderRadius: 5,
+  },
+  bindBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   pillBindActive: {
     backgroundColor: '#FEF3C7',

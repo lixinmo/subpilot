@@ -1,6 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 import {
   getChannelMeta,
   PLATFORM_CATALOG,
@@ -28,6 +36,7 @@ import { SwipeableBottomSheet } from './SwipeableBottomSheet';
 interface LedgerEntryDetailModalProps {
   entry: LedgerEntry | null;
   onClose: () => void;
+  onEditEntry?: (entry: LedgerEntry) => void;
   onInspectAccount?: (account: AIAccount) => void;
   onInspectCustomer?: (
     account: AIAccount,
@@ -64,24 +73,36 @@ function formatCreatedAt(iso?: string): string {
 }
 
 export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
-  entry,
+  entry: rawEntry,
   onClose,
+  onEditEntry,
   onInspectAccount,
   onInspectCustomer,
   onInspectPlatformBalance,
 }) => {
   const {
     accounts,
+    ledgerEntries,
     customerHistory,
     currencySettings,
     toggleDisplayCurrency,
     deleteLedgerEntry,
   } = useWorkbench();
 
+  const entry = useMemo(
+    () =>
+      rawEntry
+        ? ledgerEntries.find((e) => e.id === rawEntry.id) ?? rawEntry
+        : null,
+    [rawEntry, ledgerEntries]
+  );
+
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [alsoDeleteHistory, setAlsoDeleteHistory] = useState(true);
 
   useEffect(() => {
     setConfirmDelete(false);
+    setAlsoDeleteHistory(true);
   }, [entry?.id]);
 
   // 实时反查关联的在用 AI 账号、在车客户及历史下车记录，确保新旧账单都能完整溯源
@@ -262,9 +283,27 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
               </Text>
             </View>
           </View>
-          <Pressable onPress={onClose} hitSlop={8}>
-            <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
-          </Pressable>
+          <View style={styles.headerRightActions}>
+            {onEditEntry && (
+              <Pressable
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  const target = entry;
+                  onClose();
+                  setTimeout(() => {
+                    onEditEntry(target);
+                  }, 210);
+                }}
+                style={styles.headerEditBtn}
+              >
+                <Ionicons name="create-outline" size={14} color="#4F46E5" />
+                <Text style={styles.headerEditBtnText}>修改</Text>
+              </Pressable>
+            )}
+            <Pressable onPress={onClose} hitSlop={8}>
+              <Ionicons name="close-circle" size={24} color={THEME.textMuted} />
+            </Pressable>
+          </View>
         </View>
       }
     >
@@ -412,6 +451,25 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
             </View>
           </View>
         </Pressable>
+
+        {onEditEntry && (
+          <Pressable
+            onPress={() => {
+              triggerSelectionHaptic();
+              const target = entry;
+              onClose();
+              setTimeout(() => {
+                onEditEntry(target);
+              }, 210);
+            }}
+            style={styles.editPrimaryBtn}
+          >
+            <Ionicons name="create-outline" size={16} color="#FFFFFF" />
+            <Text style={styles.editPrimaryBtnText}>
+              修改账单信息（上车/结束日期 · 金额 · 项目 · 备注）
+            </Text>
+          </Pressable>
+        )}
 
         {/* 2. 归属 AI 账号溯源卡片 */}
         {resolvedContext.hasAccountContext && (
@@ -681,35 +739,52 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
         </View>
 
         {/* 5. 删除账单按钮（二次点击确认防误触） */}
-        <Pressable
-          onPress={async () => {
-            triggerSelectionHaptic();
-            if (!confirmDelete) {
-              setConfirmDelete(true);
-              return;
-            }
-            await deleteLedgerEntry(entry.id);
-            onClose();
-          }}
-          style={[
-            styles.deleteBtn,
-            confirmDelete && { backgroundColor: THEME.danger },
-          ]}
-        >
-          <Ionicons
-            name="trash-outline"
-            size={15}
-            color={confirmDelete ? '#FFFFFF' : THEME.danger}
-          />
-          <Text
+        <View style={styles.deleteWrap}>
+          {resolvedContext.historyRecord && (
+            <View style={styles.alsoDeleteSwitchRow}>
+              <Text style={styles.alsoDeleteSwitchText}>
+                删除时同步移除客户档案中的该条历史完结记录
+              </Text>
+              <Switch
+                value={alsoDeleteHistory}
+                onValueChange={setAlsoDeleteHistory}
+              />
+            </View>
+          )}
+          <Pressable
+            onPress={async () => {
+              triggerSelectionHaptic();
+              if (!confirmDelete) {
+                setConfirmDelete(true);
+                return;
+              }
+              await deleteLedgerEntry(entry.id, {
+                alsoDeleteCustomerHistory: Boolean(
+                  resolvedContext.historyRecord && alsoDeleteHistory
+                ),
+              });
+              onClose();
+            }}
             style={[
-              styles.deleteBtnText,
-              confirmDelete && { color: '#FFFFFF' },
+              styles.deleteBtn,
+              confirmDelete && { backgroundColor: THEME.danger },
             ]}
           >
-            {confirmDelete ? '再次点击确认删除该笔账单' : '删除此笔账单记录'}
-          </Text>
-        </Pressable>
+            <Ionicons
+              name="trash-outline"
+              size={15}
+              color={confirmDelete ? '#FFFFFF' : THEME.danger}
+            />
+            <Text
+              style={[
+                styles.deleteBtnText,
+                confirmDelete && { color: '#FFFFFF' },
+              ]}
+            >
+              {confirmDelete ? '再次点击确认删除该笔账单' : '删除此笔账单记录'}
+            </Text>
+          </Pressable>
+        </View>
       </ScrollView>
     </SwipeableBottomSheet>
   );
@@ -753,6 +828,59 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: THEME.textSecondary,
     marginTop: 1.5,
+  },
+  headerRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerEditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3.5,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  headerEditBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#4F46E5',
+  },
+  editPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#4F46E5',
+    borderRadius: 12,
+    paddingVertical: 11.5,
+    paddingHorizontal: 12,
+  },
+  editPrimaryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  deleteWrap: {
+    gap: 8,
+    marginTop: 2,
+  },
+  alsoDeleteSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  alsoDeleteSwitchText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: THEME.textSecondary,
   },
   body: {
     paddingVertical: 14,

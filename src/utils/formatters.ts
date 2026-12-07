@@ -10,6 +10,8 @@ import {
   CurrencySettings,
   CustomerSubscription,
   LedgerCategory,
+  LedgerEntry,
+  PlatformChannelBindingRecord,
   ServiceType,
 } from '../types/models';
 
@@ -155,6 +157,110 @@ export function getElapsedDaysSinceExit(exitDateStr: string): {
     days,
     shortLabel: `退${days}天`,
     fullLabel: `${exitDateStr} 退出（已过 ${days} 天）`,
+  };
+}
+
+/**
+ * 解析已退出 AI 账号最后一个计费周期的起止日期（从 xx 订阅 → 到 xx 退车）：
+ * 1. 优先读取关联末期账本支出单 date（账本修改后自动实时联动）
+ * 2. 其次读取绑定记录持久化的 lastCycleStartDate
+ * 3. 兼容存量已退出记录：自动从账本支出流水中回溯该账号退出前最近一期的订阅起算日
+ * 4. 兜底按原定续费日或正常到期退出日往前推 1 个月
+ */
+export function resolveExitedBindingCycleInfo(
+  bind: PlatformChannelBindingRecord,
+  ledgerEntries?: LedgerEntry[]
+): {
+  startDate: string | null;
+  endDate: string;
+  /** 完整展示：如 "订阅 2026-11-15 → 2026-12-05（退车）" */
+  periodLabel: string;
+  /** 紧凑展示（下拉副标题）：如 "2026-11-15 → 2026-12-05(退车)" */
+  compactLabel: string;
+} {
+  const endDate = bind.exitDate;
+  let startDate: string | null = null;
+
+  if (bind.linkedLedgerEntryId && ledgerEntries && ledgerEntries.length > 0) {
+    const linked = ledgerEntries.find((e) => e.id === bind.linkedLedgerEntryId);
+    if (linked && isValidDateString(linked.date)) {
+      startDate = linked.date.trim();
+    }
+  }
+
+  if (!startDate && bind.lastCycleStartDate && isValidDateString(bind.lastCycleStartDate)) {
+    startDate = bind.lastCycleStartDate.trim();
+  }
+
+  if (!startDate && ledgerEntries && ledgerEntries.length > 0) {
+    const targetEmail = bind.accountEmail.trim().toLowerCase();
+    const targetPlat = bind.platformAccount.trim().toLowerCase();
+
+    const candidates = ledgerEntries.filter((e) => {
+      if (e.type !== 'expense' || !isValidDateString(e.date)) return false;
+      if (e.product && e.product !== bind.product) return false;
+      const eEmail = (e.accountEmail || e.accountLabel || '')
+        .trim()
+        .toLowerCase();
+      if (!eEmail || eEmail !== targetEmail) return false;
+      if (
+        targetPlat &&
+        e.platformAccount &&
+        (e.platformType !== bind.platformType ||
+          e.platformAccount.trim().toLowerCase() !== targetPlat)
+      ) {
+        return false;
+      }
+      if (
+        e.subscriptionChannel &&
+        e.subscriptionChannel !== bind.subscriptionChannel
+      ) {
+        return false;
+      }
+      const exactExitMatch =
+        e.platformRefundDate === endDate || e.periodEndDate === endDate;
+      return exactExitMatch || e.date <= endDate;
+    });
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        const aExact =
+          a.platformRefundDate === endDate || a.periodEndDate === endDate
+            ? 1
+            : 0;
+        const bExact =
+          b.platformRefundDate === endDate || b.periodEndDate === endDate
+            ? 1
+            : 0;
+        if (aExact !== bExact) return bExact - aExact;
+        const dDiff = b.date.localeCompare(a.date);
+        if (dDiff !== 0) return dDiff;
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+      startDate = candidates[0].date.trim();
+    }
+  }
+
+  if (!startDate) {
+    if (bind.plannedRenewalDate && isValidDateString(bind.plannedRenewalDate)) {
+      startDate = shiftMonthsFromDateString(bind.plannedRenewalDate, -1);
+    } else if (bind.exitMode === 'normal' && isValidDateString(endDate)) {
+      startDate = shiftMonthsFromDateString(endDate, -1);
+    }
+  }
+
+  const periodLabel = startDate
+    ? `订阅 ${startDate} → ${endDate}（退车）`
+    : `${endDate}（退车）`;
+  const compactLabel = startDate
+    ? `${startDate} → ${endDate}(退车)`
+    : `${endDate}(退车)`;
+
+  return {
+    startDate,
+    endDate,
+    periodLabel,
+    compactLabel,
   };
 }
 

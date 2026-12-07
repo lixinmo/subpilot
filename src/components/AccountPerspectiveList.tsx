@@ -34,6 +34,7 @@ import {
   getRenewalStatus,
   isAccountBoundService,
   parseDateString,
+  resolveExitedBindingCycleInfo,
   toDateString,
 } from '../utils/formatters';
 import { isServiceCycleAlreadySold } from '../utils/vacancyHelper';
@@ -113,6 +114,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
     productFilter,
     platformSummaries,
     platformChannelBindings,
+    ledgerEntries,
     getAvailablePlatformCredit,
     setPlatformChannelBindingStatus,
     deletePlatformChannelBinding,
@@ -916,7 +918,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                   / 共 {scopedExitedBindings.length})
                 </Text>
                 <Text numberOfLines={1} style={styles.exitedBindSub}>
-                  记录退出日与对应平台途径，方便判断绑定是否仍在、一键原路重开或手动设作废
+                  记录末期订阅起止周期与平台途径，方便判断绑定是否仍在、一键重开或设作废
                 </Text>
               </View>
             </View>
@@ -934,6 +936,10 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                   bind.product
                 );
                 const elapsed = getElapsedDaysSinceExit(bind.exitDate);
+                const cycle = resolveExitedBindingCycleInfo(
+                  bind,
+                  ledgerEntries
+                );
                 const hasAvailCredit =
                   getAvailablePlatformCredit(
                     bind.platformType,
@@ -1012,15 +1018,15 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                       />
                       <Text numberOfLines={1} style={styles.exitedChannelName}>
                         {chM.label}
+                        {bind.platformType === 'google_play' && bind.paymentCard
+                          ? ` · 💳${bind.paymentCard}`
+                          : ''}
                       </Text>
                     </View>
 
                     <View style={styles.customerBottomLine}>
-                      <Text numberOfLines={1} style={styles.customerMetaText}>
-                        退出日 {bind.exitDate}
-                        {bind.platformType === 'google_play' && bind.paymentCard
-                          ? ` · 💳${bind.paymentCard}`
-                          : ''}
+                      <Text style={styles.customerMetaText}>
+                        {cycle.periodLabel}
                         {bind.accountAlias ? ` · ${bind.accountEmail}` : ''}
                       </Text>
 

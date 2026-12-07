@@ -2,7 +2,7 @@
   "expo": {
     "name": "SubPilot",
     "slug": "subpilot",
-    "version": "1.3.3",
+    "version": "1.3.4",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -12,11 +12,11 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.subpilot.workbench",
-      "buildNumber": "8"
+      "buildNumber": "9"
     },
     "android": {
       "package": "com.subpilot.workbench",
-      "versionCode": 8,
+      "versionCode": 9,
       "adaptiveIcon": {
         "backgroundColor": "#EEF2FF",
         "foregroundImage": "./assets/android-icon-foreground.png",

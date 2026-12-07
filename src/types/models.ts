@@ -389,6 +389,12 @@ export interface PlatformChannelBindingRecord {
   id: string;
   /** active: 绑定保留中；voided: 已手动设置作废 */
   status: PlatformBindingStatus;
+  /** 最后一个订阅周期的起算日期 YYYY-MM-DD（选填，旧记录自动从账本末期支出单回溯） */
+  lastCycleStartDate?: string;
+  /** 该周期原定续费到期日 YYYY-MM-DD（选填） */
+  plannedRenewalDate?: string;
+  /** 关联的末期账本支出流水 ID（用于账本修改日期时同步更新） */
+  linkedLedgerEntryId?: string;
   /** AI 账号退出日期 YYYY-MM-DD */
   exitDate: string;
   exitMode: 'normal' | 'early';

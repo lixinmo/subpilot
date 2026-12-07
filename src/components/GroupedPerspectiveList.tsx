@@ -48,6 +48,7 @@ import {
   getRenewalStatus,
   isAccountBoundService,
   parseDateString,
+  resolveExitedBindingCycleInfo,
 } from '../utils/formatters';
 import {
   AnimatedCollapsible,
@@ -141,6 +142,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
     urgencyFilter,
     productFilter,
     platformSummaries,
+    ledgerEntries,
     currencySettings,
     toggleDisplayCurrency,
     quickRenewCustomer,
@@ -401,13 +403,16 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                 const elapsed = oldBind
                   ? getElapsedDaysSinceExit(oldBind.exitDate)
                   : null;
+                const oldCycle = oldBind
+                  ? resolveExitedBindingCycleInfo(oldBind, ledgerEntries)
+                  : null;
                 const chMeta = CHANNEL_CATALOG[slot.channel];
                 return {
                   value: `${slot.product}::${slot.channel}`,
                   label: chMeta.label,
                   subtitle:
-                    count === 0 && oldBind
-                      ? `原绑 ${oldBind.accountEmail} (${oldBind.exitDate}退出)`
+                    count === 0 && oldBind && oldCycle
+                      ? `原绑 ${oldBind.accountEmail} (${oldCycle.compactLabel})`
                       : chMeta.subtitle,
                   logo: chMeta.logo,
                   badgeText:
@@ -1007,6 +1012,10 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                             const elapsed = getElapsedDaysSinceExit(
                               bind.exitDate
                             );
+                            const cycle = resolveExitedBindingCycleInfo(
+                              bind,
+                              ledgerEntries
+                            );
                             const hasPlatAvail =
                               bucket.platformInfo!.balances.some(
                                 (x) =>
@@ -1073,10 +1082,10 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
 
                                 <View style={styles.rowBottomLine}>
                                   <Text
-                                    numberOfLines={1}
+                                    numberOfLines={2}
                                     style={styles.rowSubText}
                                   >
-                                    {bind.exitDate}退出 · {chMeta.label}
+                                    {cycle.periodLabel} · {chMeta.label}
                                     {bind.platformType === 'google_play' &&
                                     bind.paymentCard
                                       ? ` · 💳${bind.paymentCard}`

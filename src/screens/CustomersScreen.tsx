@@ -21,6 +21,10 @@ import { CustomerArchiveEditorModal } from '../components/CustomerArchiveEditorM
 import { CustomerConflictModal } from '../components/CustomerConflictModal';
 import { DropdownOption, DropdownSelect } from '../components/DropdownSelect';
 import {
+  LedgerRecordEditorModal,
+  LedgerRecordEditorTarget,
+} from '../components/LedgerRecordEditorModal';
+import {
   PRODUCT_CATALOG,
   SERVICE_CATALOG,
   THEME,
@@ -42,6 +46,7 @@ import {
   formatMultiCurrencyTotals,
   getCustomerUsedTimeInfo,
   getRenewalStatus,
+  inferInitialCycleStartDate,
   isAccountBoundService,
   shiftMonthsFromDateString,
   toDateString,
@@ -113,6 +118,15 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
   const [focusConflictArchiveId, setFocusConflictArchiveId] = useState<
     string | null
   >(null);
+
+  // 历史已完结记录编辑弹窗状态（与收支账本双向联动）
+  const [historyEditorTarget, setHistoryEditorTarget] =
+    useState<LedgerRecordEditorTarget | null>(null);
+
+  const ledgerById = useMemo(
+    () => new Map(ledgerEntries.map((e) => [e.id, e])),
+    [ledgerEntries]
+  );
 
   const allProfiles = useMemo(
     () =>
@@ -932,9 +946,13 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
                                       style={styles.svcDateText}
                                     >
                                       {bound
-                                        ? `随号 ${ref.effectiveExpiryDate}${
-                                            used ? ` · ${used.label}` : ''
-                                          }`
+                                        ? ref.customer.startDate
+                                          ? `${ref.customer.startDate.slice(5)}起 · 随号${ref.effectiveExpiryDate.slice(5)}${
+                                              used ? ` (${used.label})` : ''
+                                            }`
+                                          : `随号 ${ref.effectiveExpiryDate}`
+                                        : ref.customer.startDate
+                                        ? `${ref.customer.startDate} → ${ref.effectiveExpiryDate}`
                                         : `到期 ${ref.effectiveExpiryDate}`}
                                       {ref.account.alias
                                         ? ` · ${ref.account.accountEmail}`
@@ -1014,54 +1032,268 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
                           <View style={styles.svcRows}>
                             {prof.historyServices.map((h) => {
                               const sm = SERVICE_CATALOG[h.serviceType];
+                              const pm = PRODUCT_CATALOG[h.product];
+                              const linkedEntry = h.ledgerEntryId
+                                ? ledgerById.get(h.ledgerEntryId)
+                                : undefined;
+                              const resolvedStart =
+                                h.startDate ||
+                                linkedEntry?.date ||
+                                inferInitialCycleStartDate({
+                                  startDate: h.startDate,
+                                  expiryDate: h.plannedExpiryDate,
+                                  isAccountBound: isAccountBoundService(
+                                    h.serviceType
+                                  ),
+                                });
+                              const resolvedEnd =
+                                h.effectiveEndDate ||
+                                linkedEntry?.periodEndDate ||
+                                h.offboardDate ||
+                                h.plannedExpiryDate;
+
                               return (
-                                <View key={h.id} style={styles.historyRow}>
-                                  <View style={{ flex: 1, gap: 2 }}>
-                                    <Text style={styles.historyTitle}>
-                                      {sm.name} ·{' '}
-                                      {h.accountAlias || h.accountEmail}
-                                    </Text>
-                                    <Text style={styles.historyMeta}>
-                                      {h.offboardMode === 'normal'
-                                        ? `正常下车 (${h.offboardDate})`
-                                        : `退费下车 (${h.offboardDate} · 退 ${formatMoney(
-                                            h.refundAmount,
-                                            h.currency
-                                          )})`}
-                                    </Text>
+                                <Pressable
+                                  key={h.id}
+                                  onPress={() => {
+                                    triggerSelectionHaptic();
+                                    setHistoryEditorTarget({
+                                      kind: 'history',
+                                      record: h,
+                                    });
+                                  }}
+                                  style={({ pressed }) => [
+                                    styles.historyRow,
+                                    pressed && { backgroundColor: '#F1F5F9' },
+                                  ]}
+                                >
+                                  <View style={styles.historyTopLine}>
+                                    <View style={styles.historyLeftTitle}>
+                                      <View
+                                        style={[
+                                          styles.miniSvcBadge,
+                                          { backgroundColor: sm.badgeBg },
+                                        ]}
+                                      >
+                                        <Image
+                                          source={pm.logo}
+                                          style={styles.miniProdLogo}
+                                          resizeMode="contain"
+                                        />
+                                        <Text
+                                          style={[
+                                            styles.miniSvcBadgeText,
+                                            { color: sm.badgeColor },
+                                          ]}
+                                        >
+                                          {sm.shortName}
+                                        </Text>
+                                      </View>
+                                      <Text
+                                        numberOfLines={1}
+                                        style={styles.historyTitle}
+                                      >
+                                        {h.accountAlias || h.accountEmail}
+                                      </Text>
+                                      <View
+                                        style={[
+                                          styles.historyModePill,
+                                          h.offboardMode === 'early'
+                                            ? styles.historyModePillAmber
+                                            : styles.historyModePillGray,
+                                        ]}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.historyModePillText,
+                                            h.offboardMode === 'early'
+                                              ? { color: '#B45309' }
+                                              : { color: '#64748B' },
+                                          ]}
+                                        >
+                                          {h.offboardMode === 'early'
+                                            ? '退费下车'
+                                            : '正常完结'}
+                                        </Text>
+                                      </View>
+                                    </View>
+
+                                    <View style={styles.historyRightGroup}>
+                                      <Text style={styles.historyPrice}>
+                                        实付{' '}
+                                        {formatMoney(
+                                          h.netPrice,
+                                          h.currency,
+                                          currencySettings
+                                        )}
+                                      </Text>
+                                      <View style={styles.historyEditBadge}>
+                                        <Ionicons
+                                          name="create-outline"
+                                          size={12.5}
+                                          color="#4F46E5"
+                                        />
+                                        <Text style={styles.historyEditText}>
+                                          修改
+                                        </Text>
+                                      </View>
+                                    </View>
                                   </View>
-                                  <Text style={styles.historyPrice}>
-                                    实付{' '}
-                                    {formatMoney(
-                                      h.netPrice,
-                                      h.currency,
-                                      currencySettings
-                                    )}
+
+                                  <Text style={styles.historyMeta}>
+                                    周期：{resolvedStart} → {resolvedEnd}
+                                    {h.offboardMode === 'early' &&
+                                    h.refundAmount > 0
+                                      ? ` · 原收 +${formatMoney(
+                                          h.originalPrice,
+                                          h.currency,
+                                          currencySettings
+                                        )} / 退 -${formatMoney(
+                                          h.refundAmount,
+                                          h.currency,
+                                          currencySettings
+                                        )}`
+                                      : ''}
+                                    {h.note ? ` · ${h.note}` : ''}
                                   </Text>
-                                </View>
+                                </Pressable>
                               );
                             })}
 
-                            {completedExtraLedgerEntries.map((e) => (
-                              <View key={e.id} style={styles.historyRow}>
-                                <View style={{ flex: 1, gap: 2 }}>
-                                  <Text style={styles.historyTitle}>
-                                    {e.title} · [已完结]
-                                  </Text>
+                            {completedExtraLedgerEntries.map((e) => {
+                              const sm = e.serviceType
+                                ? SERVICE_CATALOG[e.serviceType]
+                                : undefined;
+                              const pm = e.product
+                                ? PRODUCT_CATALOG[e.product]
+                                : undefined;
+                              const subRangeMatch = e.subtitle?.match(
+                                /(\d{4}-\d{2}-\d{2})\s*→\s*(\d{4}-\d{2}-\d{2})/
+                              );
+                              const startStr = subRangeMatch
+                                ? subRangeMatch[1]
+                                : e.date;
+                              const endStr =
+                                e.periodEndDate ||
+                                (subRangeMatch ? subRangeMatch[2] : undefined);
+                              const hasEarlyRef =
+                                typeof e.refundAmount === 'number' &&
+                                e.refundAmount > 0;
+
+                              return (
+                                <Pressable
+                                  key={e.id}
+                                  onPress={() => {
+                                    triggerSelectionHaptic();
+                                    setHistoryEditorTarget({
+                                      kind: 'ledger',
+                                      entry: e,
+                                    });
+                                  }}
+                                  style={({ pressed }) => [
+                                    styles.historyRow,
+                                    pressed && { backgroundColor: '#F1F5F9' },
+                                  ]}
+                                >
+                                  <View style={styles.historyTopLine}>
+                                    <View style={styles.historyLeftTitle}>
+                                      {sm && pm ? (
+                                        <View
+                                          style={[
+                                            styles.miniSvcBadge,
+                                            { backgroundColor: sm.badgeBg },
+                                          ]}
+                                        >
+                                          <Image
+                                            source={pm.logo}
+                                            style={styles.miniProdLogo}
+                                            resizeMode="contain"
+                                          />
+                                          <Text
+                                            style={[
+                                              styles.miniSvcBadgeText,
+                                              { color: sm.badgeColor },
+                                            ]}
+                                          >
+                                            {sm.shortName}
+                                          </Text>
+                                        </View>
+                                      ) : null}
+                                      <Text
+                                        numberOfLines={1}
+                                        style={styles.historyTitle}
+                                      >
+                                        {e.accountAlias ||
+                                          e.accountEmail ||
+                                          e.title}
+                                      </Text>
+                                      <View
+                                        style={[
+                                          styles.historyModePill,
+                                          hasEarlyRef
+                                            ? styles.historyModePillAmber
+                                            : styles.historyModePillGray,
+                                        ]}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.historyModePillText,
+                                            hasEarlyRef
+                                              ? { color: '#B45309' }
+                                              : { color: '#64748B' },
+                                          ]}
+                                        >
+                                          {hasEarlyRef ? '退费完结' : '往期完结'}
+                                        </Text>
+                                      </View>
+                                    </View>
+
+                                    <View style={styles.historyRightGroup}>
+                                      <Text style={styles.historyPrice}>
+                                        +
+                                        {formatMoney(
+                                          e.amount,
+                                          e.currency,
+                                          currencySettings
+                                        )}
+                                      </Text>
+                                      <View style={styles.historyEditBadge}>
+                                        <Ionicons
+                                          name="create-outline"
+                                          size={12.5}
+                                          color="#4F46E5"
+                                        />
+                                        <Text style={styles.historyEditText}>
+                                          修改
+                                        </Text>
+                                      </View>
+                                    </View>
+                                  </View>
+
                                   <Text style={styles.historyMeta}>
-                                    {e.date} · {e.subtitle ?? '往期完结收款'}
+                                    {endStr
+                                      ? `周期：${startStr} → ${endStr}`
+                                      : `日期：${startStr}`}
+                                    {hasEarlyRef
+                                      ? ` · 原收 +${formatMoney(
+                                          e.originalAmount ?? e.amount,
+                                          e.currency,
+                                          currencySettings
+                                        )} / 退 -${formatMoney(
+                                          e.refundAmount!,
+                                          e.currency,
+                                          currencySettings
+                                        )}`
+                                      : ''}
+                                    {e.customerSnapshot?.note
+                                      ? ` · ${e.customerSnapshot.note}`
+                                      : !endStr && e.subtitle
+                                      ? ` · ${e.subtitle}`
+                                      : ''}
                                   </Text>
-                                </View>
-                                <Text style={styles.historyPrice}>
-                                  +
-                                  {formatMoney(
-                                    e.amount,
-                                    e.currency,
-                                    currencySettings
-                                  )}
-                                </Text>
-                              </View>
-                            ))}
+                                </Pressable>
+                              );
+                            })}
                           </View>
                         </View>
                       )}
@@ -1107,6 +1339,13 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
           setEditingArchiveActiveCount(activeCnt);
           setArchiveEditorOpen(true);
         }}
+      />
+
+      {/* 历史完结记录与往期账单修改弹窗（双向同步收支账本） */}
+      <LedgerRecordEditorModal
+        visible={Boolean(historyEditorTarget)}
+        target={historyEditorTarget}
+        onClose={() => setHistoryEditorTarget(null)}
       />
     </>
   );
@@ -1743,25 +1982,75 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   historyRow: {
+    gap: 4.5,
+    backgroundColor: '#FAFBFD',
+    borderRadius: 11,
+    paddingHorizontal: 10,
+    paddingVertical: 8.5,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  historyTopLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    backgroundColor: '#FAFBFD',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7.5,
-    borderWidth: 1,
-    borderColor: '#F1F5F9',
+  },
+  historyLeftTitle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5.5,
+    flex: 1,
+    minWidth: 0,
   },
   historyTitle: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: '700',
     color: THEME.textPrimary,
   },
+  historyModePill: {
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    flexShrink: 0,
+  },
+  historyModePillGray: {
+    backgroundColor: '#F1F5F9',
+  },
+  historyModePillAmber: {
+    backgroundColor: '#FFFBEB',
+  },
+  historyModePillText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  historyRightGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  historyEditBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2.5,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 6.5,
+    paddingVertical: 2.5,
+    borderRadius: 6,
+  },
+  historyEditText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#4F46E5',
+  },
   historyMeta: {
     fontSize: 11,
-    color: THEME.textMuted,
+    color: THEME.textSecondary,
+    lineHeight: 15.5,
   },
   historyPrice: {
     fontSize: 12,
