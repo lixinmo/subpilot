@@ -28,6 +28,7 @@ import {
   CurrencyCode,
   CustomerHistoryRecord,
   CustomerSubscription,
+  ExpenseRefundDestination,
   LedgerEntry,
   LedgerEntryType,
   LedgerServiceStatus,
@@ -98,6 +99,8 @@ export const LedgerRecordEditorModal: React.FC<
   const [refundAmountText, setRefundAmountText] = useState('');
   const [refundDate, setRefundDate] = useState(todayStr);
   const [creditUsedText, setCreditUsedText] = useState('');
+  const [expRefundDest, setExpRefundDest] =
+    useState<ExpenseRefundDestination>('platform_balance');
   const [platRefundText, setPlatRefundText] = useState('');
   const [platRefundDate, setPlatRefundDate] = useState(todayStr);
   const [currency, setCurrency] = useState<CurrencyCode>('CNY');
@@ -291,13 +294,30 @@ export const LedgerRecordEditorModal: React.FC<
         ? String(entry.platformCreditUsed)
         : ''
     );
+    const hasCardRef = (entry.cardRefundAmount ?? 0) > 0;
+    const hasPlatRef = (entry.platformRefundAmount ?? 0) > 0;
+    setExpRefundDest(
+      hasCardRef
+        ? 'payment_card'
+        : hasPlatRef
+        ? 'platform_balance'
+        : entry.platformType === 'google_play'
+        ? 'payment_card'
+        : 'platform_balance'
+    );
     setPlatRefundText(
-      (entry.platformRefundAmount ?? 0) > 0
+      hasCardRef
+        ? String(entry.cardRefundAmount)
+        : hasPlatRef
         ? String(entry.platformRefundAmount)
         : ''
     );
     setPlatRefundDate(
-      entry.platformRefundDate || initEnd || entry.date || todayStr
+      entry.cardRefundDate ||
+        entry.platformRefundDate ||
+        initEnd ||
+        entry.date ||
+        todayStr
     );
     setCurrency(entry.currency);
 
@@ -507,7 +527,7 @@ export const LedgerRecordEditorModal: React.FC<
     }
 
     let credNum = 0;
-    let platRefNum = 0;
+    let expRefNum = 0;
     if (entryType === 'expense') {
       if (creditUsedText.trim() !== '') {
         credNum = Number(creditUsedText);
@@ -517,13 +537,21 @@ export const LedgerRecordEditorModal: React.FC<
         }
       }
       if (platRefundText.trim() !== '') {
-        platRefNum = Number(platRefundText);
-        if (Number.isNaN(platRefNum) || platRefNum < 0) {
-          setErrorMsg('请输入有效的退回平台金额');
+        expRefNum = Number(platRefundText);
+        if (Number.isNaN(expRefNum) || expRefNum < 0) {
+          setErrorMsg('请输入有效的退订退款金额');
           return;
         }
       }
     }
+    const platRefNum =
+      entryType === 'expense' && expRefundDest === 'platform_balance'
+        ? expRefNum
+        : 0;
+    const cardRefNum =
+      entryType === 'expense' && expRefundDest === 'payment_card'
+        ? expRefNum
+        : 0;
 
     let nextServiceStatus: LedgerServiceStatus | undefined =
       entry.serviceStatus;
@@ -553,6 +581,9 @@ export const LedgerRecordEditorModal: React.FC<
       platformRefundAmount: entryType === 'expense' ? platRefNum : undefined,
       platformRefundDate:
         entryType === 'expense' && platRefNum > 0 ? platRefundDate : undefined,
+      cardRefundAmount: entryType === 'expense' ? cardRefNum : undefined,
+      cardRefundDate:
+        entryType === 'expense' && cardRefNum > 0 ? platRefundDate : undefined,
       currency,
       product:
         productChoice === 'none'
@@ -970,12 +1001,38 @@ export const LedgerRecordEditorModal: React.FC<
         {contextInfo.isAccountExpense &&
           target.kind === 'ledger' &&
           ((target.entry.platformRefundAmount ?? 0) > 0 ||
+            (target.entry.cardRefundAmount ?? 0) > 0 ||
+            target.entry.serviceStatus === 'early_ended' ||
             target.entry.category === 'account_offboard_early' ||
             platRefundText.trim() !== '') && (
             <View style={styles.refundCard}>
               <View style={styles.fieldGroup}>
+                <Text style={styles.label}>退订退款去向</Text>
+                <SlidingSegmentedBar<ExpenseRefundDestination>
+                  value={expRefundDest}
+                  onChange={setExpRefundDest}
+                  accentColor={
+                    expRefundDest === 'platform_balance' ? '#D97706' : '#0284C7'
+                  }
+                  options={[
+                    {
+                      value: 'platform_balance',
+                      label: '退回平台余额池',
+                      iconName: 'wallet-outline',
+                    },
+                    {
+                      value: 'payment_card',
+                      label: '退回付款信用卡',
+                      iconName: 'card-outline',
+                    },
+                  ]}
+                />
+              </View>
+              <View style={styles.fieldGroup}>
                 <Text style={styles.label}>
-                  退回平台余额池金额 ({currency})
+                  {expRefundDest === 'platform_balance'
+                    ? `退回平台余额池金额 (${currency})`
+                    : `退回付款信用卡金额 (${currency} · 直接冲减实付支出)`}
                 </Text>
                 <TextInput
                   value={platRefundText}
@@ -987,7 +1044,7 @@ export const LedgerRecordEditorModal: React.FC<
                 />
               </View>
               <View style={styles.fieldGroup}>
-                <Text style={styles.label}>退回平台日期</Text>
+                <Text style={styles.label}>退订退款日期</Text>
                 <DatePickerField
                   value={platRefundDate}
                   onChange={setPlatRefundDate}

@@ -96,6 +96,7 @@ interface GroupedPerspectiveListProps {
   onToggleGroup: (id: string, focusInfo: FocusedContextInfo) => void;
   onEditAccount: (account: AIAccount) => void;
   onRenewAccountWithCheck: (account: AIAccount) => void;
+  onResubscribeAccount: (account: AIAccount) => void;
   onOffboardAccount: (account: AIAccount) => void;
   onInspectPlatformBalance: (
     platformType: PaymentPlatform,
@@ -128,6 +129,7 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
   onToggleGroup,
   onEditAccount,
   onRenewAccountWithCheck,
+  onResubscribeAccount,
   onOffboardAccount,
   onInspectPlatformBalance,
   onCreateAccountWithPreset,
@@ -938,6 +940,20 @@ export const GroupedPerspectiveList: React.FC<GroupedPerspectiveListProps> = ({
                                     onPress={(e) => {
                                       e.stopPropagation();
                                       triggerSelectionHaptic();
+                                      onResubscribeAccount(acc);
+                                    }}
+                                    style={styles.accResubMiniBtn}
+                                  >
+                                    <Text style={styles.accResubMiniText}>
+                                      重订
+                                    </Text>
+                                  </Pressable>
+
+                                  <Pressable
+                                    hitSlop={5}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      triggerSelectionHaptic();
                                       onOffboardAccount(acc);
                                     }}
                                     style={styles.accExitMiniBtn}
@@ -1652,20 +1668,24 @@ const styles = StyleSheet.create({
   },
   rowBottomLine: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
   },
   rowSubText: {
     fontSize: 11,
     color: THEME.textMuted,
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 130,
   },
   rowActionBtns: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     flexShrink: 0,
+    marginLeft: 'auto',
   },
   rowPriceText: {
     fontSize: 12,
@@ -1707,6 +1727,19 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
     color: '#4F46E5',
+  },
+  accResubMiniBtn: {
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  accResubMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#4338CA',
   },
   accExitMiniBtn: {
     backgroundColor: '#FFFBEB',

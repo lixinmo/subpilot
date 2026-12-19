@@ -33,6 +33,7 @@ import {
   CustomerIdentityFields,
   CustomerSubscription,
   DashboardFinanceScope,
+  ExpenseRefundDestination,
   FlowAccessMode,
   LedgerEntry,
   LedgerEntryType,
@@ -147,12 +148,41 @@ export interface OffboardAccountParams {
   accountId: string;
   mode: 'normal' | 'early';
   offboardDate: string;
-  /** 退回到平台账号余额池的金额（mode === 'early' 时生效） */
+  /** 退款去向：platform_balance(退回平台余额池) | payment_card(退回付款信用卡冲减原支出) */
+  refundDestination?: ExpenseRefundDestination;
+  /** 退回金额（mode === 'early' 时生效） */
   refundToPlatformAmount: number;
   /** 若原账号未绑定平台号，退出退费时可指定退入的平台账号 */
   overridePlatformType?: PaymentPlatform;
   overridePlatformAccount?: string;
   customerPlan: AccountOffboardCustomerPlan;
+}
+
+export interface ResubscribeAccountParams {
+  accountId: string;
+  /** 旧订阅退订 & 新订阅重开起算日 YYYY-MM-DD */
+  rebindDate: string;
+  /** 旧订阅结算模式：early(中途退订含退款) | normal(无退款结转后重开) */
+  oldSettlementMode: 'early' | 'normal';
+  /** 旧订阅退款去向：Apple ID 余额池 vs Google Play 付款信用卡 */
+  refundDestination: ExpenseRefundDestination;
+  /** 旧订阅退回金额（oldSettlementMode === 'early' 时生效） */
+  oldRefundAmount: number;
+  /** 若旧订阅未填平台号但选了退回平台余额池时，补填接收退余的平台 */
+  oldOverridePlatformType?: PaymentPlatform;
+  oldOverridePlatformAccount?: string;
+
+  /** 新订阅配置（可原平台或换平台、换途径、换卡、改档位与价格） */
+  newPlatformType: PaymentPlatform;
+  newPlatformAccount: string;
+  newPaymentCard?: string;
+  newSubscriptionChannel: SubscriptionChannel;
+  newTier: string;
+  newPrice: number;
+  newCurrency: CurrencyCode;
+  newRenewalDate: string;
+  /** 新订阅从目标平台退回余额池抵扣的金额（同平台同币种可即退即抵） */
+  newPlatformCreditUsed?: number;
 }
 
 export interface AddManualPlatformRefundParams {
@@ -187,6 +217,8 @@ export interface UpdateLedgerEntryPatch {
   platformCreditUsed?: number;
   platformRefundAmount?: number;
   platformRefundDate?: string;
+  cardRefundAmount?: number;
+  cardRefundDate?: string;
   currency: CurrencyCode;
   product?: AIProductId;
   serviceType?: ServiceType;
@@ -359,6 +391,7 @@ interface WorkbenchContextValue {
     options?: { platformCreditUsed?: number }
   ) => Promise<void>;
   offboardAccount: (params: OffboardAccountParams) => Promise<void>;
+  resubscribeAccount: (params: ResubscribeAccountParams) => Promise<void>;
 
   updateServiceCarSize: (
     accountId: string,
@@ -1754,7 +1787,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      // 2. 结算 AI 账号自身的当期成本账单（保留实付新投入不变，仅标注退回平台金额）
+      // 2. 结算 AI 账号自身的当期成本账单（支持退回平台余额池 vs 退回付款信用卡冲减原支出）
       const effPlatType = params.overridePlatformType ?? targetAcc.platformType;
       const effPlatAccount = (
         params.overridePlatformAccount ?? targetAcc.platformAccount
@@ -1763,10 +1796,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         effPlatType === 'google_play'
           ? targetAcc.paymentCard?.trim() || undefined
           : undefined;
-      const safePlatRefund =
+      const effRefundDest: ExpenseRefundDestination =
+        params.refundDestination ?? 'platform_balance';
+      const safeRawRefund =
         params.mode === 'early'
           ? Math.max(0, Number(params.refundToPlatformAmount.toFixed(2)))
           : 0;
+      const safePlatRefund =
+        effRefundDest === 'platform_balance' ? safeRawRefund : 0;
+      const safeCardRefund =
+        effRefundDest === 'payment_card' ? safeRawRefund : 0;
       const effectiveAccEndDate =
         params.mode === 'early' ? params.offboardDate : targetAcc.renewalDate;
 
@@ -1779,52 +1818,67 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         const existing = workingLedger[accLedgerIdx];
         linkedAccLedgerId = existing.id;
         const origAmt = existing.originalAmount ?? existing.amount;
+        const cashPaid = Math.max(
+          0,
+          Number((origAmt - (existing.platformCreditUsed ?? 0)).toFixed(2))
+        );
+        const settledAmount =
+          safeCardRefund > 0
+            ? Math.max(0, Number((cashPaid - safeCardRefund).toFixed(2)))
+            : existing.amount;
         workingLedger[accLedgerIdx] = {
           ...existing,
           serviceStatus:
-            params.mode === 'early' && safePlatRefund > 0
+            params.mode === 'early' && safeRawRefund > 0
               ? 'early_ended'
               : 'completed',
           originalAmount: origAmt,
-          amount: existing.amount,
-          platformRefundAmount: params.mode === 'early' ? safePlatRefund : 0,
+          amount: settledAmount,
+          platformRefundAmount: safePlatRefund > 0 ? safePlatRefund : undefined,
           platformRefundDate:
-            params.mode === 'early' && safePlatRefund > 0
-              ? params.offboardDate
-              : undefined,
+            safePlatRefund > 0 ? params.offboardDate : undefined,
+          cardRefundAmount: safeCardRefund > 0 ? safeCardRefund : undefined,
+          cardRefundDate: safeCardRefund > 0 ? params.offboardDate : undefined,
           periodEndDate: effectiveAccEndDate,
           platformType: effPlatType,
           platformAccount: effPlatAccount || existing.platformAccount,
           paymentCard: effPaymentCard ?? existing.paymentCard,
-          subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${existing.date} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${effPaymentCard ? ` · 💳${effPaymentCard}` : ''}${params.mode === 'early' && safePlatRefund > 0 ? ' · 退回平台' : ''})`,
+          subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${existing.date} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${effPaymentCard ? ` · 💳${effPaymentCard}` : ''}${safePlatRefund > 0 ? ' · 退回平台' : safeCardRefund > 0 ? ' · 退回信用卡' : ''})`,
         };
-      } else if (targetAcc.price > 0 || safePlatRefund > 0) {
+      } else if (targetAcc.price > 0 || safeRawRefund > 0) {
         linkedAccLedgerId = generateId('led');
         const fallbackBillDate = inferInitialCycleStartDate({
           expiryDate: targetAcc.renewalDate,
         });
+        const basePrice = Number(targetAcc.price.toFixed(2));
+        const settledFallbackAmt =
+          safeCardRefund > 0
+            ? Math.max(0, Number((basePrice - safeCardRefund).toFixed(2)))
+            : basePrice;
         workingLedger = [
           {
             id: linkedAccLedgerId,
             type: 'expense',
             category:
-              params.mode === 'early' && safePlatRefund > 0
+              params.mode === 'early' && safeRawRefund > 0
                 ? 'account_offboard_early'
                 : 'account_offboard_normal',
             serviceStatus:
-              params.mode === 'early' && safePlatRefund > 0
+              params.mode === 'early' && safeRawRefund > 0
                 ? 'early_ended'
                 : 'completed',
             date: fallbackBillDate,
             periodEndDate: effectiveAccEndDate,
             createdAt: nowIso,
-            amount: Number(targetAcc.price.toFixed(2)),
-            originalAmount: Number(targetAcc.price.toFixed(2)),
-            platformRefundAmount: params.mode === 'early' ? safePlatRefund : 0,
+            amount: settledFallbackAmt,
+            originalAmount: basePrice,
+            platformRefundAmount:
+              safePlatRefund > 0 ? safePlatRefund : undefined,
             platformRefundDate:
-              params.mode === 'early' && safePlatRefund > 0
-                ? params.offboardDate
-                : undefined,
+              safePlatRefund > 0 ? params.offboardDate : undefined,
+            cardRefundAmount: safeCardRefund > 0 ? safeCardRefund : undefined,
+            cardRefundDate:
+              safeCardRefund > 0 ? params.offboardDate : undefined,
             currency: targetAcc.currency,
             product: targetAcc.product,
             accountId: targetAcc.id,
@@ -1837,7 +1891,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             paymentCard: effPaymentCard,
             subscriptionChannel: targetAcc.subscriptionChannel,
             title: `${targetAcc.alias || targetAcc.accountEmail} · 账号开号成本`,
-            subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${fallbackBillDate} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${effPaymentCard ? ` · 💳${effPaymentCard}` : ''}${params.mode === 'early' && safePlatRefund > 0 ? ' · 退回平台' : ''})`,
+            subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${fallbackBillDate} → ${effectiveAccEndDate} (${PLATFORM_CATALOG[effPlatType].shortLabel}${effPaymentCard ? ` · 💳${effPaymentCard}` : ''}${safePlatRefund > 0 ? ' · 退回平台' : safeCardRefund > 0 ? ' · 退回信用卡' : ''})`,
           },
           ...workingLedger,
         ];
@@ -1994,6 +2048,448 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       platformBalanceRecords,
       platformChannelBindings,
       focusedGroup,
+      persistAccounts,
+    ]
+  );
+
+  /**
+   * 同一 AI 账号原位「退订重订（换绑重续）」：
+   * 1. 结算旧订阅当期账单：支持退回 Apple ID 等平台余额池（不冲减原实付，写入 refund_in），或退回 Google Play 付款信用卡（直接冲减原支出单实付净额 amount）
+   * 2. 开启新订阅账单：可保持原平台或换平台、换途径、换信用卡、改价格/币种；同平台同币种下刚刚退回余额池的金额可当场直接抵扣
+   * 3. 车上在车客户原位保留不变；Colab（累加新1月点数）与 Flow（清零旧点并发放新1月点数）若当前无客占车则自动解除旧周期已售完标记恢复待售提醒，若有客在车则随号顺延至新到期日
+   */
+  const resubscribeAccount = useCallback(
+    async (params: ResubscribeAccountParams) => {
+      const targetAcc = accounts.find((a) => a.id === params.accountId);
+      if (!targetAcc) return;
+
+      const nowIso = new Date().toISOString();
+      const todayStr = toDateString(new Date());
+      let workingLedger = [...ledgerEntries];
+      let workingPlatformBalances = [...platformBalanceRecords];
+      let balancesChanged = false;
+
+      const accLabel = targetAcc.alias || targetAcc.accountEmail;
+
+      // 1. 结算旧订阅周期账单
+      const oldPlatType =
+        params.oldOverridePlatformType ?? targetAcc.platformType;
+      const oldPlatAccount = (
+        params.oldOverridePlatformAccount ?? targetAcc.platformAccount
+      ).trim();
+      const oldPaymentCard =
+        oldPlatType === 'google_play'
+          ? targetAcc.paymentCard?.trim() || undefined
+          : undefined;
+      const safeOldRefund =
+        params.oldSettlementMode === 'early'
+          ? Math.max(0, Number(params.oldRefundAmount.toFixed(2)))
+          : 0;
+      const oldPlatRefund =
+        params.refundDestination === 'platform_balance' ? safeOldRefund : 0;
+      const oldCardRefund =
+        params.refundDestination === 'payment_card' ? safeOldRefund : 0;
+
+      const oldLedgerIdx = targetAcc.activeLedgerEntryId
+        ? workingLedger.findIndex((e) => e.id === targetAcc.activeLedgerEntryId)
+        : -1;
+
+      let linkedOldLedgerId: string | undefined;
+      let resolvedOldCycleStart: string;
+
+      if (oldLedgerIdx >= 0) {
+        const existing = workingLedger[oldLedgerIdx];
+        linkedOldLedgerId = existing.id;
+        resolvedOldCycleStart = isValidDateString(existing.date)
+          ? existing.date
+          : inferInitialCycleStartDate({ expiryDate: targetAcc.renewalDate });
+        const origAmt = existing.originalAmount ?? existing.amount;
+        const cashPaid = Math.max(
+          0,
+          Number((origAmt - (existing.platformCreditUsed ?? 0)).toFixed(2))
+        );
+        const settledOldAmt =
+          oldCardRefund > 0
+            ? Math.max(0, Number((cashPaid - oldCardRefund).toFixed(2)))
+            : existing.amount;
+
+        workingLedger[oldLedgerIdx] = {
+          ...existing,
+          serviceStatus: safeOldRefund > 0 ? 'early_ended' : 'completed',
+          originalAmount: origAmt,
+          amount: settledOldAmt,
+          platformRefundAmount: oldPlatRefund > 0 ? oldPlatRefund : undefined,
+          platformRefundDate:
+            oldPlatRefund > 0 ? params.rebindDate : undefined,
+          cardRefundAmount: oldCardRefund > 0 ? oldCardRefund : undefined,
+          cardRefundDate: oldCardRefund > 0 ? params.rebindDate : undefined,
+          periodEndDate: params.rebindDate,
+          platformType: oldPlatType,
+          platformAccount: oldPlatAccount || existing.platformAccount,
+          paymentCard: oldPaymentCard ?? existing.paymentCard,
+          subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${existing.date} → ${params.rebindDate} (${PLATFORM_CATALOG[oldPlatType].shortLabel}${oldPaymentCard ? ` · 💳${oldPaymentCard}` : ''}${oldPlatRefund > 0 ? ' · 退回平台重订' : oldCardRefund > 0 ? ' · 退回信用卡重订' : ' · 退订重开'})`,
+        };
+      } else {
+        resolvedOldCycleStart = inferInitialCycleStartDate({
+          expiryDate: targetAcc.renewalDate,
+        });
+        if (targetAcc.price > 0 || safeOldRefund > 0) {
+          linkedOldLedgerId = generateId('led');
+          const baseOldPrice = Number(targetAcc.price.toFixed(2));
+          const settledFallbackAmt =
+            oldCardRefund > 0
+              ? Math.max(0, Number((baseOldPrice - oldCardRefund).toFixed(2)))
+              : baseOldPrice;
+          workingLedger = [
+            {
+              id: linkedOldLedgerId,
+              type: 'expense',
+              category:
+                safeOldRefund > 0
+                  ? 'account_offboard_early'
+                  : 'account_offboard_normal',
+              serviceStatus: safeOldRefund > 0 ? 'early_ended' : 'completed',
+              date: resolvedOldCycleStart,
+              periodEndDate: params.rebindDate,
+              createdAt: nowIso,
+              amount: settledFallbackAmt,
+              originalAmount: baseOldPrice,
+              platformRefundAmount:
+                oldPlatRefund > 0 ? oldPlatRefund : undefined,
+              platformRefundDate:
+                oldPlatRefund > 0 ? params.rebindDate : undefined,
+              cardRefundAmount: oldCardRefund > 0 ? oldCardRefund : undefined,
+              cardRefundDate:
+                oldCardRefund > 0 ? params.rebindDate : undefined,
+              currency: targetAcc.currency,
+              product: targetAcc.product,
+              accountId: targetAcc.id,
+              accountLabel: accLabel,
+              accountEmail: targetAcc.accountEmail,
+              accountAlias: targetAcc.alias,
+              tier: targetAcc.tier,
+              platformType: oldPlatType,
+              platformAccount: oldPlatAccount,
+              paymentCard: oldPaymentCard,
+              subscriptionChannel: targetAcc.subscriptionChannel,
+              title: `${accLabel} · 原订阅退订结算`,
+              subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${targetAcc.tier} · ${resolvedOldCycleStart} → ${params.rebindDate} (${PLATFORM_CATALOG[oldPlatType].shortLabel}${oldPaymentCard ? ` · 💳${oldPaymentCard}` : ''}${oldPlatRefund > 0 ? ' · 退回平台重订' : oldCardRefund > 0 ? ' · 退回信用卡重订' : ' · 退订重开'})`,
+            },
+            ...workingLedger,
+          ];
+        }
+      }
+
+      // 2. 若旧订阅退回平台余额池，先入账 refund_in（同平台同币种重订时当场即可抵扣）
+      if (oldPlatRefund > 0 && oldPlatAccount) {
+        const refundRec: PlatformBalanceRecord = {
+          id: generateId('pbal'),
+          type: 'refund_in',
+          source: 'account_resubscribe',
+          date: params.rebindDate,
+          createdAt: nowIso,
+          platformType: oldPlatType,
+          platformAccount: oldPlatAccount,
+          currency: targetAcc.currency,
+          amount: oldPlatRefund,
+          product: targetAcc.product,
+          accountId: targetAcc.id,
+          accountLabel: accLabel,
+          accountEmail: targetAcc.accountEmail,
+          subscriptionChannel: targetAcc.subscriptionChannel,
+          tier: targetAcc.tier,
+          linkedLedgerEntryId: linkedOldLedgerId,
+          note: `${accLabel} 退订退回平台`,
+        };
+        workingPlatformBalances = [refundRec, ...workingPlatformBalances];
+        balancesChanged = true;
+      }
+
+      // 3. 计算新订阅成本及平台退回余额抵扣并生成新一期支出单
+      const cleanNewPlat = params.newPlatformAccount.trim();
+      const cleanNewCard =
+        params.newPlatformType === 'google_play'
+          ? params.newPaymentCard?.trim() || undefined
+          : undefined;
+      const newTotalCost = Math.max(0, Number(params.newPrice.toFixed(2)));
+
+      let availNewCredit = 0;
+      if (cleanNewPlat) {
+        const cleanNewPlatLower = cleanNewPlat.toLowerCase();
+        let sumIn = 0;
+        let sumOut = 0;
+        for (const r of workingPlatformBalances) {
+          if (
+            r.platformType === params.newPlatformType &&
+            r.platformAccount.trim().toLowerCase() === cleanNewPlatLower &&
+            r.currency === params.newCurrency
+          ) {
+            if (r.type === 'refund_in') sumIn += r.amount;
+            else sumOut += r.amount;
+          }
+        }
+        availNewCredit = Math.max(0, Number((sumIn - sumOut).toFixed(2)));
+      }
+
+      const requestedNewCredit = params.newPlatformCreditUsed ?? 0;
+      const usedNewCredit = Math.max(
+        0,
+        Math.min(
+          newTotalCost,
+          availNewCredit,
+          Number(
+            (Number.isFinite(requestedNewCredit)
+              ? requestedNewCredit
+              : 0
+            ).toFixed(2)
+          )
+        )
+      );
+      const newRecharge = Math.max(
+        0,
+        Number((newTotalCost - usedNewCredit).toFixed(2))
+      );
+
+      let newActiveLedgerId: string | undefined;
+      if (newTotalCost > 0) {
+        newActiveLedgerId = generateId('led');
+        const newExpenseEntry: LedgerEntry = {
+          id: newActiveLedgerId,
+          type: 'expense',
+          category: 'account_resubscribe',
+          serviceStatus:
+            params.newRenewalDate <= todayStr ? 'completed' : 'in_progress',
+          date: params.rebindDate,
+          periodEndDate: params.newRenewalDate,
+          createdAt: nowIso,
+          amount: newRecharge,
+          originalAmount: newTotalCost,
+          platformCreditUsed: usedNewCredit > 0 ? usedNewCredit : undefined,
+          newRechargeAmount: usedNewCredit > 0 ? newRecharge : undefined,
+          currency: params.newCurrency,
+          product: targetAcc.product,
+          accountId: targetAcc.id,
+          accountLabel: accLabel,
+          accountEmail: targetAcc.accountEmail,
+          accountAlias: targetAcc.alias,
+          tier: params.newTier,
+          platformType: params.newPlatformType,
+          platformAccount: cleanNewPlat,
+          paymentCard: cleanNewCard,
+          subscriptionChannel: params.newSubscriptionChannel,
+          title: `${accLabel} · 退订重开新订阅`,
+          subtitle: `${PRODUCT_CATALOG[targetAcc.product].name} ${params.newTier} · ${params.rebindDate} → ${params.newRenewalDate} (${PLATFORM_CATALOG[params.newPlatformType].shortLabel}${cleanNewCard ? ` · 💳${cleanNewCard}` : ''})`,
+        };
+        workingLedger = [newExpenseEntry, ...workingLedger];
+
+        if (usedNewCredit > 0 && cleanNewPlat) {
+          const creditRec: PlatformBalanceRecord = {
+            id: generateId('pbal'),
+            type: 'credit_use',
+            source: 'account_resubscribe',
+            date: params.rebindDate,
+            createdAt: nowIso,
+            platformType: params.newPlatformType,
+            platformAccount: cleanNewPlat,
+            currency: params.newCurrency,
+            amount: usedNewCredit,
+            product: targetAcc.product,
+            accountId: targetAcc.id,
+            accountLabel: accLabel,
+            accountEmail: targetAcc.accountEmail,
+            subscriptionChannel: params.newSubscriptionChannel,
+            tier: params.newTier,
+            linkedLedgerEntryId: newActiveLedgerId,
+            note: `退订重开抵扣 (${accLabel})`,
+          };
+          workingPlatformBalances = [creditRec, ...workingPlatformBalances];
+          balancesChanged = true;
+        }
+      }
+
+      // 4. 同步在车客户服务中账单元数据与 Colab / Flow 随号周期
+      const activeCustLedgerMap = new Map<
+        string,
+        { serviceType: ServiceType; bound: boolean }
+      >();
+      for (const svc of targetAcc.services) {
+        const bound = isAccountBoundService(svc.type);
+        for (const cust of svc.customers) {
+          if (cust.activeLedgerEntryId) {
+            activeCustLedgerMap.set(cust.activeLedgerEntryId, {
+              serviceType: svc.type,
+              bound,
+            });
+          }
+        }
+      }
+
+      if (activeCustLedgerMap.size > 0) {
+        workingLedger = workingLedger.map((e) => {
+          const hit = activeCustLedgerMap.get(e.id);
+          if (!hit || e.serviceStatus !== 'in_progress') return e;
+          const nextEnd = hit.bound ? params.newRenewalDate : e.periodEndDate;
+          return {
+            ...e,
+            tier: params.newTier,
+            platformType: params.newPlatformType,
+            platformAccount: cleanNewPlat,
+            paymentCard: cleanNewCard,
+            subscriptionChannel: params.newSubscriptionChannel,
+            periodEndDate: nextEnd,
+            subtitle: hit.bound
+              ? syncSubtitlePeriodRange(e.subtitle, {
+                  startDate: e.date,
+                  endDate: params.newRenewalDate,
+                  serviceName: SERVICE_CATALOG[hit.serviceType].name,
+                  accountLabel: accLabel,
+                })
+              : e.subtitle,
+          };
+        });
+      }
+
+      // 5. 原位更新 AI 账号与服务槽位（客户全部留在车上；Colab/Flow 无人占车时清空 soldUntilDate 恢复新点数空位提醒）
+      const nextAccounts = accounts.map((acc) => {
+        if (acc.id !== targetAcc.id) return acc;
+        const updatedServices = acc.services.map((svc) => {
+          if (!isAccountBoundService(svc.type)) {
+            return svc;
+          }
+          if (svc.customers.length === 0) {
+            return {
+              ...svc,
+              soldUntilDate: undefined,
+            };
+          }
+          return {
+            ...svc,
+            soldUntilDate: params.newRenewalDate,
+            customers: svc.customers.map((c) => ({
+              ...c,
+              renewalDate: params.newRenewalDate,
+            })),
+          };
+        });
+
+        return {
+          ...acc,
+          platformType: params.newPlatformType,
+          platformAccount: cleanNewPlat,
+          paymentCard: cleanNewCard,
+          subscriptionChannel: params.newSubscriptionChannel,
+          tier: params.newTier,
+          price: newTotalCost,
+          currency: params.newCurrency,
+          renewalDate: params.newRenewalDate,
+          services: updatedServices,
+          activeLedgerEntryId: newActiveLedgerId,
+          updatedAt: nowIso,
+        };
+      });
+
+      // 6. 持久化新旧平台账号记录 & 处理平台途径历史绑定（若换了平台号或途径则留存旧绑定，并消纳新组合的旧退出绑定）
+      let nextPlatforms = savedPlatformAccounts;
+      const ensureSavedPlat = (
+        pType: PaymentPlatform,
+        pAcc: string
+      ) => {
+        if (!pAcc) return;
+        const pKey = `${pType}::${pAcc.toLowerCase()}`;
+        if (!nextPlatforms.some((p) => p.key === pKey)) {
+          nextPlatforms = [
+            ...nextPlatforms,
+            {
+              key: pKey,
+              platformType: pType,
+              platformAccount: pAcc,
+              createdAt: nowIso,
+            },
+          ];
+        }
+      };
+      ensureSavedPlat(oldPlatType, oldPlatAccount);
+      ensureSavedPlat(params.newPlatformType, cleanNewPlat);
+
+      const cleanEmailLower = targetAcc.accountEmail.trim().toLowerCase();
+      const cleanOldPlatLower = oldPlatAccount.toLowerCase();
+      const cleanNewPlatLower = cleanNewPlat.toLowerCase();
+      const switchedPlatformOrChannel =
+        oldPlatType !== params.newPlatformType ||
+        cleanOldPlatLower !== cleanNewPlatLower ||
+        targetAcc.subscriptionChannel !== params.newSubscriptionChannel;
+
+      let workingBindings = platformChannelBindings.filter((b) => {
+        // 新订阅重新占用的平台+途径组合：自动消纳旧退出绑定
+        if (
+          cleanNewPlatLower &&
+          b.platformType === params.newPlatformType &&
+          b.platformAccount.trim().toLowerCase() === cleanNewPlatLower &&
+          b.product === targetAcc.product &&
+          b.subscriptionChannel === params.newSubscriptionChannel &&
+          b.accountEmail.trim().toLowerCase() === cleanEmailLower
+        ) {
+          return false;
+        }
+        // 若即将写入旧平台+旧途径的新退出记录，先去重同组合旧记录
+        if (
+          switchedPlatformOrChannel &&
+          cleanOldPlatLower &&
+          b.platformType === oldPlatType &&
+          b.platformAccount.trim().toLowerCase() === cleanOldPlatLower &&
+          b.product === targetAcc.product &&
+          b.subscriptionChannel === targetAcc.subscriptionChannel &&
+          b.accountEmail.trim().toLowerCase() === cleanEmailLower
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      let bindingsChanged =
+        workingBindings.length !== platformChannelBindings.length;
+
+      if (switchedPlatformOrChannel && oldPlatAccount) {
+        const oldBindingRec: PlatformChannelBindingRecord = {
+          id: generateId('pbind'),
+          status: 'active',
+          lastCycleStartDate: resolvedOldCycleStart,
+          plannedRenewalDate: targetAcc.renewalDate,
+          linkedLedgerEntryId: linkedOldLedgerId,
+          exitDate: params.rebindDate,
+          exitMode: safeOldRefund > 0 ? 'early' : 'normal',
+          platformType: oldPlatType,
+          platformAccount: oldPlatAccount,
+          paymentCard: oldPaymentCard,
+          product: targetAcc.product,
+          accountEmail: targetAcc.accountEmail.trim(),
+          accountAlias: targetAcc.alias,
+          subscriptionChannel: targetAcc.subscriptionChannel,
+          tier: targetAcc.tier,
+          price: targetAcc.price,
+          currency: targetAcc.currency,
+          refundToPlatformAmount: oldPlatRefund > 0 ? oldPlatRefund : 0,
+          createdAt: nowIso,
+        };
+        workingBindings = [oldBindingRec, ...workingBindings];
+        bindingsChanged = true;
+      }
+
+      await persistAccounts(nextAccounts, {
+        nextPlatforms,
+        nextLedger: workingLedger,
+        nextPlatformBalances: balancesChanged
+          ? workingPlatformBalances
+          : undefined,
+        nextChannelBindings: bindingsChanged ? workingBindings : undefined,
+      });
+    },
+    [
+      accounts,
+      ledgerEntries,
+      savedPlatformAccounts,
+      platformBalanceRecords,
+      platformChannelBindings,
       persistAccounts,
     ]
   );
@@ -3657,6 +4153,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       let nextNewRecharge: number | undefined;
       let nextPlatRefundAmount: number | undefined;
       let nextPlatRefundDate: string | undefined;
+      let nextCardRefundAmount: number | undefined;
+      let nextCardRefundDate: string | undefined;
       let nextStatus: LedgerServiceStatus | undefined =
         patch.serviceStatus ?? existing.serviceStatus;
 
@@ -3710,6 +4208,28 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           0,
           Number((Number.isFinite(rawPlatRef) ? rawPlatRef : 0).toFixed(2))
         );
+
+        const rawCardRef =
+          patch.cardRefundAmount !== undefined
+            ? patch.cardRefundAmount
+            : existing.cardRefundAmount ?? 0;
+        const safeCardRef = Math.max(
+          0,
+          Number((Number.isFinite(rawCardRef) ? rawCardRef : 0).toFixed(2))
+        );
+
+        if (safeCardRef > 0) {
+          nextAmount = Math.max(
+            0,
+            Number((newRecharge - safeCardRef).toFixed(2))
+          );
+          nextCardRefundAmount = safeCardRef;
+          nextCardRefundDate =
+            patch.cardRefundDate && isValidDateString(patch.cardRefundDate)
+              ? patch.cardRefundDate.trim()
+              : nextPeriodEnd || existing.cardRefundDate || nextDate;
+        }
+
         if (safePlatRef > 0) {
           nextPlatRefundAmount = safePlatRef;
           nextPlatRefundDate =
@@ -3717,12 +4237,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             isValidDateString(patch.platformRefundDate)
               ? patch.platformRefundDate.trim()
               : nextPeriodEnd || existing.platformRefundDate || nextDate;
+        }
+
+        if (safePlatRef > 0 || safeCardRef > 0) {
           if (nextStatus !== 'in_progress') {
             nextStatus = 'early_ended';
           }
         } else if (
-          existing.platformRefundAmount &&
-          existing.platformRefundAmount > 0 &&
+          ((existing.platformRefundAmount &&
+            existing.platformRefundAmount > 0) ||
+            (existing.cardRefundAmount && existing.cardRefundAmount > 0)) &&
           nextStatus === 'early_ended'
         ) {
           nextStatus = 'completed';
@@ -3777,6 +4301,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
           nextType === 'expense' ? nextPlatRefundAmount : undefined,
         platformRefundDate:
           nextType === 'expense' ? nextPlatRefundDate : undefined,
+        cardRefundAmount:
+          nextType === 'expense' ? nextCardRefundAmount : undefined,
+        cardRefundDate:
+          nextType === 'expense' ? nextCardRefundDate : undefined,
         currency: patch.currency,
         product: nextProduct,
         serviceType: nextServiceType,
@@ -3942,6 +4470,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
 
       // 3. 联动更新平台退回余额池关联流水（credit_use / refund_in）
       let platBalancesChanged = false;
+      let foundExistingRefundIn = false;
       const nextPlatformBalances: PlatformBalanceRecord[] = [];
       for (const rec of platformBalanceRecords) {
         if (rec.linkedLedgerEntryId !== entryId) {
@@ -3959,6 +4488,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
             });
           }
         } else if (rec.type === 'refund_in') {
+          foundExistingRefundIn = true;
           platBalancesChanged = true;
           if (nextPlatRefundAmount && nextPlatRefundAmount > 0) {
             nextPlatformBalances.push({
@@ -3971,6 +4501,36 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
         } else {
           nextPlatformBalances.push(rec);
         }
+      }
+
+      if (
+        !foundExistingRefundIn &&
+        nextType === 'expense' &&
+        nextPlatRefundAmount &&
+        nextPlatRefundAmount > 0 &&
+        existing.platformType &&
+        existing.platformAccount?.trim()
+      ) {
+        platBalancesChanged = true;
+        nextPlatformBalances.unshift({
+          id: generateId('pbal'),
+          type: 'refund_in',
+          source: 'account_offboard',
+          date: nextPlatRefundDate || nextPeriodEnd || nextDate,
+          createdAt: new Date().toISOString(),
+          platformType: existing.platformType,
+          platformAccount: existing.platformAccount.trim(),
+          currency: patch.currency,
+          amount: nextPlatRefundAmount,
+          product: nextProduct,
+          accountId: existing.accountId,
+          accountLabel: existing.accountLabel,
+          accountEmail: existing.accountEmail,
+          subscriptionChannel: existing.subscriptionChannel,
+          tier: existing.tier,
+          linkedLedgerEntryId: entryId,
+          note: `${existing.accountLabel || existing.title} 退回平台`,
+        });
       }
 
       // 4. 联动更新已退出 AI 账号历史绑定记录的末期起止时间
@@ -4918,6 +5478,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       deleteAccount,
       quickRenewAccount,
       offboardAccount,
+      resubscribeAccount,
       updateServiceCarSize,
       updateServiceFlowMode,
       upsertCustomer,
@@ -4990,6 +5551,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({
       deleteAccount,
       quickRenewAccount,
       offboardAccount,
+      resubscribeAccount,
       updateServiceCarSize,
       updateServiceFlowMode,
       upsertCustomer,

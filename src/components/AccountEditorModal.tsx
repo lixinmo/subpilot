@@ -58,6 +58,7 @@ interface AccountEditorModalProps {
   presetDraft?: AccountPresetDraft | null;
   onClose: () => void;
   onRequestDeletePlatformAccount?: (target: PlatformDeleteTarget) => void;
+  onRequestResubscribeAccount?: (account: AIAccount) => void;
   onRequestOffboardAccount?: (account: AIAccount) => void;
 }
 
@@ -70,6 +71,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
   presetDraft,
   onClose,
   onRequestDeletePlatformAccount,
+  onRequestResubscribeAccount,
   onRequestOffboardAccount,
 }) => {
   const {
@@ -1768,6 +1770,25 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
 
         {editingAccount && (
           <View style={styles.editBottomActions}>
+            {onRequestResubscribeAccount && (
+              <Pressable
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  const targetAcc = editingAccount;
+                  onClose();
+                  setTimeout(() => {
+                    onRequestResubscribeAccount(targetAcc);
+                  }, 210);
+                }}
+                style={styles.resubscribeAccBtn}
+              >
+                <Ionicons name="repeat" size={16} color="#4338CA" />
+                <Text style={styles.resubscribeAccBtnText}>
+                  办理原位退订重订（车上客户保留 · 旧单退余/退卡 + 新开订阅）
+                </Text>
+              </Pressable>
+            )}
+
             {onRequestOffboardAccount && (
               <Pressable
                 onPress={() => {
@@ -1782,7 +1803,7 @@ export const AccountEditorModal: React.FC<AccountEditorModalProps> = ({
               >
                 <Ionicons name="log-out-outline" size={16} color="#B45309" />
                 <Text style={styles.offboardAccBtnText}>
-                  办理账号退出结算（按比例退回平台余额 / 客户换车）
+                  办理账号退出结算（退回平台或信用卡 / 客户换车）
                 </Text>
               </Pressable>
             )}
@@ -2219,6 +2240,24 @@ const styles = StyleSheet.create({
   editBottomActions: {
     gap: 8,
     marginTop: 2,
+  },
+  resubscribeAccBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    borderRadius: 12,
+    paddingVertical: 11.5,
+    paddingHorizontal: 10,
+  },
+  resubscribeAccBtnText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#4338CA',
+    flexShrink: 1,
   },
   offboardAccBtn: {
     flexDirection: 'row',

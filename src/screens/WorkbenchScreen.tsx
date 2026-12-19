@@ -20,6 +20,7 @@ import {
   AccountRenewModal,
   AccountRenewTarget,
 } from '../components/AccountRenewModal';
+import { AccountResubscribeModal } from '../components/AccountResubscribeModal';
 import { triggerSelectionHaptic } from '../components/AnimatedPrimitives';
 import { CloudAccountModal } from '../components/CloudAccountModal';
 import {
@@ -137,6 +138,8 @@ export const WorkbenchScreen: React.FC = () => {
     useState<AccountPresetDraft | null>(null);
 
   const [accountOffboardTarget, setAccountOffboardTarget] =
+    useState<AIAccount | null>(null);
+  const [accountResubscribeTarget, setAccountResubscribeTarget] =
     useState<AIAccount | null>(null);
   const [accountRenewTarget, setAccountRenewTarget] =
     useState<AccountRenewTarget | null>(null);
@@ -444,6 +447,9 @@ export const WorkbenchScreen: React.FC = () => {
                     setAccountModalOpen(true);
                   }}
                   onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                  onResubscribeAccount={(acc) =>
+                    setAccountResubscribeTarget(acc)
+                  }
                   onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
                   onInspectPlatformBalance={(platformType, platformAccount) =>
                     setPlatformBalanceTarget({ platformType, platformAccount })
@@ -472,6 +478,9 @@ export const WorkbenchScreen: React.FC = () => {
                     setAccountModalOpen(true);
                   }}
                   onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                  onResubscribeAccount={(acc) =>
+                    setAccountResubscribeTarget(acc)
+                  }
                   onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
                   onInspectPlatformBalance={(platformType, platformAccount) =>
                     setPlatformBalanceTarget({ platformType, platformAccount })
@@ -489,6 +498,7 @@ export const WorkbenchScreen: React.FC = () => {
                   setAccountModalOpen(true);
                 }}
                 onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                onResubscribeAccount={(acc) => setAccountResubscribeTarget(acc)}
                 onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
                 onReopenFromBinding={(preset) => {
                   setEditingAccount(null);
@@ -523,6 +533,7 @@ export const WorkbenchScreen: React.FC = () => {
                   setAccountModalOpen(true);
                 }}
                 onRenewAccountWithCheck={handleRenewAccountWithCheck}
+                onResubscribeAccount={(acc) => setAccountResubscribeTarget(acc)}
                 onOffboardAccount={(acc) => setAccountOffboardTarget(acc)}
                 onInspectPlatformBalance={(platformType, platformAccount) =>
                   setPlatformBalanceTarget({ platformType, platformAccount })
@@ -680,9 +691,18 @@ export const WorkbenchScreen: React.FC = () => {
         onRequestDeletePlatformAccount={(target) => {
           setPlatformDeleteTarget(target);
         }}
+        onRequestResubscribeAccount={(acc) => {
+          setAccountResubscribeTarget(acc);
+        }}
         onRequestOffboardAccount={(acc) => {
           setAccountOffboardTarget(acc);
         }}
+      />
+
+      <AccountResubscribeModal
+        visible={Boolean(accountResubscribeTarget)}
+        account={accountResubscribeTarget}
+        onClose={() => setAccountResubscribeTarget(null)}
       />
 
       <AccountOffboardModal

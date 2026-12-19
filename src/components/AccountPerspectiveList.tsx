@@ -53,6 +53,7 @@ interface AccountPerspectiveListProps {
   onToggleCard: (id: string, focusInfo: FocusedContextInfo) => void;
   onEditAccount: (account: AIAccount) => void;
   onRenewAccountWithCheck: (account: AIAccount) => void;
+  onResubscribeAccount: (account: AIAccount) => void;
   onOffboardAccount: (account: AIAccount) => void;
   onReopenFromBinding?: (preset: AccountPresetDraft) => void;
   onInspectPlatformBalance?: (
@@ -100,6 +101,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
   onToggleCard,
   onEditAccount,
   onRenewAccountWithCheck,
+  onResubscribeAccount,
   onOffboardAccount,
   onReopenFromBinding,
   onInspectPlatformBalance,
@@ -522,7 +524,20 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                           { color: productMeta.accent },
                         ]}
                       >
-                        顺延+1月(记成本)
+                        顺延+1月
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => {
+                        triggerSelectionHaptic();
+                        onResubscribeAccount(account);
+                      }}
+                      style={styles.resubscribeAccActionBtn}
+                    >
+                      <Ionicons name="repeat" size={13.5} color="#4338CA" />
+                      <Text style={styles.resubscribeAccActionText}>
+                        退订重订
                       </Text>
                     </Pressable>
 
@@ -538,7 +553,7 @@ export const AccountPerspectiveList: React.FC<AccountPerspectiveListProps> = ({
                         size={13.5}
                         color="#B45309"
                       />
-                      <Text style={styles.offboardAccActionText}>退出结算</Text>
+                      <Text style={styles.offboardAccActionText}>退出</Text>
                     </Pressable>
                   </View>
 
@@ -1410,14 +1425,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
   },
   secondaryActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
+    gap: 3.5,
+    paddingHorizontal: 8.5,
     paddingVertical: 7.5,
     borderRadius: 10,
     backgroundColor: '#F8FAFC',
@@ -1434,8 +1449,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
+    gap: 3.5,
+    paddingHorizontal: 8,
     paddingVertical: 7.5,
     borderRadius: 10,
   },
@@ -1443,12 +1458,29 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '700',
   },
+  resubscribeAccActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3.5,
+    paddingHorizontal: 8.5,
+    paddingVertical: 7.5,
+    borderRadius: 10,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+  },
+  resubscribeAccActionText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#4338CA',
+  },
   offboardAccActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3.5,
-    paddingHorizontal: 9.5,
+    paddingHorizontal: 8.5,
     paddingVertical: 7.5,
     borderRadius: 10,
     backgroundColor: '#FFFBEB',

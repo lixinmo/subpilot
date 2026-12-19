@@ -126,6 +126,7 @@ interface UrgentPlatformRenewalListProps {
   onToggleGroup: (id: string, focusInfo: FocusedContextInfo) => void;
   onEditAccount: (account: AIAccount) => void;
   onRenewAccountWithCheck: (account: AIAccount) => void;
+  onResubscribeAccount: (account: AIAccount) => void;
   onOffboardAccount: (account: AIAccount) => void;
   onInspectPlatformBalance?: (
     platformType: PaymentPlatform,
@@ -141,6 +142,7 @@ export const UrgentPlatformRenewalList: React.FC<
   onToggleGroup,
   onEditAccount,
   onRenewAccountWithCheck,
+  onResubscribeAccount,
   onOffboardAccount,
   onInspectPlatformBalance,
 }) => {
@@ -601,6 +603,17 @@ export const UrgentPlatformRenewalList: React.FC<
                                 onPress={(e) => {
                                   e.stopPropagation();
                                   triggerSelectionHaptic();
+                                  onResubscribeAccount(acc);
+                                }}
+                                style={styles.resubAccBtn}
+                              >
+                                <Text style={styles.resubAccBtnText}>重订</Text>
+                              </Pressable>
+                              <Pressable
+                                hitSlop={5}
+                                onPress={(e) => {
+                                  e.stopPropagation();
+                                  triggerSelectionHaptic();
                                   onOffboardAccount(acc);
                                 }}
                                 style={styles.exitAccBtn}
@@ -910,6 +923,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     flexShrink: 0,
+  },
+  resubAccBtn: {
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 6.5,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  resubAccBtnText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#4338CA',
   },
   exitAccBtn: {
     backgroundColor: '#FFFBEB',

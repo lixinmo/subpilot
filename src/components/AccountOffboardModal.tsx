@@ -26,6 +26,7 @@ import {
   AccountServiceSlot,
   AIAccount,
   CustomerSubscription,
+  ExpenseRefundDestination,
   PaymentPlatform,
 } from '../types/models';
 import { getCustomerDisplayName } from '../utils/customerIdentity';
@@ -109,6 +110,8 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
   } = useWorkbench();
 
   const [mode, setMode] = useState<'early' | 'normal'>('early');
+  const [refundDestination, setRefundDestination] =
+    useState<ExpenseRefundDestination>('platform_balance');
   const [offboardDate, setOffboardDate] = useState(toDateString(new Date()));
   const [customPlatRefundText, setCustomPlatRefundText] = useState('');
 
@@ -167,6 +170,11 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
     const todayStr = toDateString(new Date());
     const rem = diffDaysBetweenDates(todayStr, account.renewalDate);
     setMode(rem > 0 ? 'early' : 'normal');
+    setRefundDestination(
+      account.platformType === 'google_play'
+        ? 'payment_card'
+        : 'platform_balance'
+    );
     setOffboardDate(todayStr);
     setCustomPlatRefundText('');
     setFallbackPlatType(account.platformType);
@@ -406,10 +414,14 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
 
     if (mode === 'early') {
       if (Number.isNaN(actualPlatRefund) || actualPlatRefund < 0) {
-        setErrorMsg('请输入有效的退回平台金额数字');
+        setErrorMsg('请输入有效的退回金额数字');
         return;
       }
-      if (validPlatRefund > 0 && !effPlatAccount) {
+      if (
+        refundDestination === 'platform_balance' &&
+        validPlatRefund > 0 &&
+        !effPlatAccount
+      ) {
         setErrorMsg('请填写接收退费余额的对应平台账号');
         return;
       }
@@ -497,6 +509,7 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
       accountId: account.id,
       mode,
       offboardDate,
+      refundDestination,
       refundToPlatformAmount: mode === 'early' ? validPlatRefund : 0,
       overridePlatformType: effPlatType,
       overridePlatformAccount: effPlatAccount,
@@ -545,8 +558,8 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
           options={[
             {
               value: 'early',
-              label: '按比例退回平台',
-              iconName: 'wallet-outline',
+              label: '中途退订(有剩余退款)',
+              iconName: 'arrow-undo-circle-outline',
             },
             {
               value: 'normal',
@@ -585,6 +598,34 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
               />
             </View>
 
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>退款去向</Text>
+              <SlidingSegmentedBar<ExpenseRefundDestination>
+                value={refundDestination}
+                onChange={(dest) => {
+                  setRefundDestination(dest);
+                  setErrorMsg('');
+                }}
+                accentColor={
+                  refundDestination === 'platform_balance'
+                    ? '#D97706'
+                    : '#0284C7'
+                }
+                options={[
+                  {
+                    value: 'platform_balance',
+                    label: '退回平台余额池',
+                    iconName: 'wallet-outline',
+                  },
+                  {
+                    value: 'payment_card',
+                    label: '退回付款信用卡',
+                    iconName: 'card-outline',
+                  },
+                ]}
+              />
+            </View>
+
             <View style={styles.earlyCalcCard}>
               <View style={styles.summaryLine}>
                 <Text style={styles.summaryLabel}>本期账面订阅价</Text>
@@ -617,45 +658,49 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
                 </Text>
               </View>
 
-              {/* 退入目标平台号展示（若原未绑定允许补填） */}
-              {account.platformAccount.trim() ? (
-                <View style={styles.platTargetBox}>
-                  <Image
-                    source={platMeta.logo}
-                    style={styles.platLogo}
-                    resizeMode="contain"
-                  />
-                  <View style={{ flex: 1 }}>
-                    <Text numberOfLines={1} style={styles.platTargetTitle}>
-                      退入平台号：{effPlatAccount}
-                    </Text>
-                    <Text style={styles.platTargetSub}>
-                      历史累计已退{' '}
-                      {formatMoney(prevTotalRefunded, account.currency)} · 当前可用{' '}
-                      {formatMoney(currentPlatAvailable, account.currency)}
-                    </Text>
+              {/* 退入目标平台号展示（仅退回平台余额池时需绑定） */}
+              {refundDestination === 'platform_balance' ? (
+                account.platformAccount.trim() ? (
+                  <View style={styles.platTargetBox}>
+                    <Image
+                      source={platMeta.logo}
+                      style={styles.platLogo}
+                      resizeMode="contain"
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text numberOfLines={1} style={styles.platTargetTitle}>
+                        退入平台号：{effPlatAccount}
+                      </Text>
+                      <Text style={styles.platTargetSub}>
+                        历史累计已退{' '}
+                        {formatMoney(prevTotalRefunded, account.currency)} · 当前可用{' '}
+                        {formatMoney(currentPlatAvailable, account.currency)}
+                      </Text>
+                    </View>
                   </View>
-                </View>
-              ) : (
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.refundInputLabel}>
-                    补填接收退费的 {platMeta.shortLabel} 平台账号 *
-                  </Text>
-                  <TextInput
-                    value={fallbackPlatAccount}
-                    onChangeText={setFallbackPlatAccount}
-                    placeholder={platMeta.accountHint}
-                    placeholderTextColor={THEME.textMuted}
-                    autoCapitalize="none"
-                    style={styles.fallbackInput}
-                  />
-                </View>
-              )}
+                ) : (
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.refundInputLabel}>
+                      补填接收退费的 {platMeta.shortLabel} 平台账号 *
+                    </Text>
+                    <TextInput
+                      value={fallbackPlatAccount}
+                      onChangeText={setFallbackPlatAccount}
+                      placeholder={platMeta.accountHint}
+                      placeholderTextColor={THEME.textMuted}
+                      autoCapitalize="none"
+                      style={styles.fallbackInput}
+                    />
+                  </View>
+                )
+              ) : null}
 
               <View style={styles.refundInputBlock}>
                 <View style={styles.summaryLine}>
                   <Text style={styles.refundInputLabel}>
-                    退回平台账号金额 ({account.currency})
+                    {refundDestination === 'platform_balance'
+                      ? `退回平台账号金额 (${account.currency})`
+                      : `退回付款信用卡${account.paymentCard ? ` (💳${account.paymentCard})` : ''}金额 (${account.currency})`}
                   </Text>
                   <Text style={styles.refundSuggestHint}>
                     按比例建议退：{currSymbol}
@@ -699,10 +744,30 @@ export const AccountOffboardModal: React.FC<AccountOffboardModalProps> = ({
               <View style={styles.summaryLine}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.netTitle}>
-                    退入「{effPlatAccount || platMeta.shortLabel}」余额池
+                    {refundDestination === 'platform_balance'
+                      ? `退入「${effPlatAccount || platMeta.shortLabel}」余额池`
+                      : `原路退回信用卡${account.paymentCard ? ` (💳${account.paymentCard})` : ''}`}
                   </Text>
                   <Text style={styles.netSubHint}>
-                    原支出保留实付投入不变并标注退回平台；下次续费/新开号时手动勾选抵扣，避免重复算投入
+                    {refundDestination === 'platform_balance'
+                      ? '原支出保留实付投入不变并标注退回平台；下次续费/新开号时手动勾选抵扣，避免重复算投入'
+                      : `不进平台余额池，直接冲减该笔支出单计入总账的实付净额（冲减后净支 -${formatMoney(
+                          Math.max(
+                            0,
+                            Number(
+                              (
+                                (existingAccBill
+                                  ? Math.max(
+                                      0,
+                                      baseAccPrice -
+                                        (existingAccBill.platformCreditUsed ?? 0)
+                                    )
+                                  : baseAccPrice) - validPlatRefund
+                              ).toFixed(2)
+                            )
+                          ),
+                          account.currency
+                        )}）`}
                   </Text>
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>

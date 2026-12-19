@@ -235,11 +235,19 @@ export type LedgerEntryType = 'income' | 'expense';
 
 export type LedgerServiceStatus = 'in_progress' | 'completed' | 'early_ended';
 
+/**
+ * AI 账号退订退款去向：
+ * - platform_balance: 退回平台账号余额池（如 Apple ID 余额，保留原实付投入不变，供后续开号/续期手动抵扣）
+ * - payment_card: 原路退回付款信用卡/银行卡（如 Google Play 信用卡，不进平台余额池，直接冲减原支出单实付净额）
+ */
+export type ExpenseRefundDestination = 'platform_balance' | 'payment_card';
+
 export type LedgerCategory =
   | 'account_open'             // 新建账号首期成本
   | 'account_renew'            // 账号顺延+1月成本
+  | 'account_resubscribe'      // 账号原位退订重开新订阅成本
   | 'account_offboard_normal'  // 兼容未补录旧AI账号正常到期退出成本
-  | 'account_offboard_early'   // 兼容未补录旧AI账号提前退出成本（含退回平台标注）
+  | 'account_offboard_early'   // 兼容未补录旧AI账号提前退出成本（含退回平台/退回信用卡标注）
   | 'customer_onboard'         // 客户上车首期收款
   | 'customer_renew'           // 客户+1月续费收款
   | 'customer_offboard_normal' // 兼容未补录旧客正常下车收款
@@ -274,6 +282,10 @@ export interface LedgerEntry {
   platformRefundAmount?: number;
   /** AI 账号退回平台发生日期 YYYY-MM-DD */
   platformRefundDate?: string;
+  /** AI 账号提前退订时，原路退回付款信用卡/支付卡的金额（不进平台余额池，直接冲减该笔支出单实付净额 amount） */
+  cardRefundAmount?: number;
+  /** AI 账号退回信用卡发生日期 YYYY-MM-DD */
+  cardRefundDate?: string;
   /** AI 账号开号/续费时，手动从该平台退回余额池抵扣的金额（不重复计入总支出） */
   platformCreditUsed?: number;
   /** AI 账号开号/续费时，除退回余额抵扣外实际新充值的金额 */
@@ -352,6 +364,7 @@ export type PlatformBalanceRecordType = 'refund_in' | 'credit_use';
 
 export type PlatformBalanceRecordSource =
   | 'account_offboard'
+  | 'account_resubscribe'
   | 'manual_refund'
   | 'account_renew'
   | 'account_open';

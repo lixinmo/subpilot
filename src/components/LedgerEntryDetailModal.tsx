@@ -52,8 +52,9 @@ interface LedgerEntryDetailModalProps {
 const CATEGORY_LABELS: Record<LedgerCategory, string> = {
   account_open: '新开账号首期成本',
   account_renew: '账号顺延续期成本',
+  account_resubscribe: '账号退订重开新订阅',
   account_offboard_normal: 'AI账号正常到期结算',
-  account_offboard_early: 'AI账号退订结算(退回平台)',
+  account_offboard_early: 'AI账号退订结算',
   customer_onboard: '客户上车首期收款',
   customer_renew: '客户续期收款',
   customer_offboard_normal: '客户正常下车结算',
@@ -142,13 +143,22 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
       entry.accountLabel;
     const accountAlias =
       liveAccount?.alias ?? entry.accountAlias ?? historyRecord?.accountAlias;
-    const tier = liveAccount?.tier ?? entry.tier;
-    const platformType = liveAccount?.platformType ?? entry.platformType;
-    const platformAccount =
-      liveAccount?.platformAccount ?? entry.platformAccount;
-    const paymentCard = liveAccount?.paymentCard ?? entry.paymentCard;
-    const subscriptionChannel =
-      liveAccount?.subscriptionChannel ?? entry.subscriptionChannel;
+    const isInProgressEntry = entry.serviceStatus === 'in_progress';
+    const tier = isInProgressEntry
+      ? liveAccount?.tier ?? entry.tier
+      : entry.tier ?? liveAccount?.tier;
+    const platformType = isInProgressEntry
+      ? liveAccount?.platformType ?? entry.platformType
+      : entry.platformType ?? liveAccount?.platformType;
+    const platformAccount = isInProgressEntry
+      ? liveAccount?.platformAccount ?? entry.platformAccount
+      : entry.platformAccount ?? liveAccount?.platformAccount;
+    const paymentCard = isInProgressEntry
+      ? liveAccount?.paymentCard ?? entry.paymentCard
+      : entry.paymentCard ?? liveAccount?.paymentCard;
+    const subscriptionChannel = isInProgressEntry
+      ? liveAccount?.subscriptionChannel ?? entry.subscriptionChannel
+      : entry.subscriptionChannel ?? liveAccount?.subscriptionChannel;
     const serviceType =
       liveService?.type ?? entry.serviceType ?? historyRecord?.serviceType;
 
@@ -220,6 +230,10 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
     !isIncome &&
     typeof entry.platformRefundAmount === 'number' &&
     entry.platformRefundAmount > 0;
+  const hasCardRefund =
+    !isIncome &&
+    typeof entry.cardRefundAmount === 'number' &&
+    entry.cardRefundAmount > 0;
   const hasCreditOffset =
     !isIncome &&
     typeof entry.platformCreditUsed === 'number' &&
@@ -250,8 +264,12 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
         : '使用中（当期）'
       : hasPlatRefund
       ? '已退回平台余额'
+      : hasCardRefund
+      ? '已退回付款信用卡'
       : entry.serviceStatus === 'early_ended' || hasRefund
-      ? '已退费下车'
+      ? isIncome
+        ? '已退费下车'
+        : '已提前退订'
       : entry.serviceStatus === 'completed'
       ? '已完结'
       : '已入账';
@@ -323,6 +341,8 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
             <Text style={styles.amountHeroLabel}>
               {hasRefund
                 ? '扣除退费后实收净额（点切币种）'
+                : hasCardRefund
+                ? '退回信用卡后实付净支出（点切币种）'
                 : hasCreditOffset
                 ? '扣除余额抵扣后新充实付投入（点切币种）'
                 : hasPlatRefund
@@ -394,6 +414,33 @@ export const LedgerEntryDetailModal: React.FC<LedgerEntryDetailModalProps> = ({
               </View>
               <View style={styles.kvRowCompact}>
                 <Text style={styles.kvLabel}>本次新充值实付投入</Text>
+                <Text style={styles.refundMinusText}>
+                  -{formatMoney(entry.amount, entry.currency)}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {hasCardRefund && (
+            <View style={styles.refundBreakdownBox}>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>本期账面订阅价</Text>
+                <Text style={styles.kvVal}>
+                  {formatMoney(origAmount, entry.currency)}
+                </Text>
+              </View>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>
+                  原路退回信用卡
+                  {entry.paymentCard ? ` (💳${entry.paymentCard})` : ''}
+                  {entry.cardRefundDate ? ` (${entry.cardRefundDate})` : ''}
+                </Text>
+                <Text style={styles.creditPlusText}>
+                  +{formatMoney(entry.cardRefundAmount!, entry.currency)}
+                </Text>
+              </View>
+              <View style={styles.kvRowCompact}>
+                <Text style={styles.kvLabel}>冲减后计入总账净支出</Text>
                 <Text style={styles.refundMinusText}>
                   -{formatMoney(entry.amount, entry.currency)}
                 </Text>

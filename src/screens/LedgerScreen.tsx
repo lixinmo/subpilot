@@ -1157,6 +1157,10 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                       !isIncome &&
                       typeof entry.platformRefundAmount === 'number' &&
                       entry.platformRefundAmount > 0;
+                    const hasCardRefund =
+                      !isIncome &&
+                      typeof entry.cardRefundAmount === 'number' &&
+                      entry.cardRefundAmount > 0;
                     const hasCreditOffset =
                       !isIncome &&
                       typeof entry.platformCreditUsed === 'number' &&
@@ -1187,10 +1191,14 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                         >
                           <Ionicons
                             name={
-                              entry.category === 'account_renew' ||
-                              entry.category === 'customer_renew'
+                              entry.category === 'account_resubscribe'
+                                ? 'repeat'
+                                : entry.category === 'account_renew' ||
+                                  entry.category === 'customer_renew'
                                 ? 'refresh'
-                                : hasInlineRefund || hasPlatRefund
+                                : hasInlineRefund ||
+                                  hasPlatRefund ||
+                                  hasCardRefund
                                 ? 'exit-outline'
                                 : isIncome
                                 ? 'add'
@@ -1224,11 +1232,17 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                                   已退回平台
                                 </Text>
                               </View>
+                            ) : hasCardRefund ? (
+                              <View style={styles.statusCardRefundPill}>
+                                <Text style={styles.statusCardRefundText}>
+                                  已退回信用卡
+                                </Text>
+                              </View>
                             ) : entry.serviceStatus === 'early_ended' ||
                               hasInlineRefund ? (
                               <View style={styles.statusEarlyPill}>
                                 <Text style={styles.statusEarlyText}>
-                                  提前下车
+                                  {isIncome ? '提前下车' : '提前退订'}
                                 </Text>
                               </View>
                             ) : entry.serviceStatus === 'completed' ? (
@@ -1312,6 +1326,32 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                             </View>
                           )}
 
+                          {hasCardRefund && (
+                            <View style={styles.inlineRefundRow}>
+                              <Text style={styles.inlineOrigText}>
+                                原支{' '}
+                                {formatMoney(
+                                  origAmt,
+                                  entry.currency,
+                                  currencySettings
+                                )}
+                              </Text>
+                              <View style={styles.inlineCardRefundBadge}>
+                                <Text style={styles.inlineCardRefundText}>
+                                  退卡 +
+                                  {formatMoney(
+                                    entry.cardRefundAmount!,
+                                    entry.currency,
+                                    currencySettings
+                                  )}
+                                  {entry.cardRefundDate
+                                    ? ` (${entry.cardRefundDate.slice(5)})`
+                                    : ''}
+                                </Text>
+                              </View>
+                            </View>
+                          )}
+
                           {hasPlatRefund && (
                             <View style={styles.inlineRefundRow}>
                               <Text style={styles.inlineOrigText}>
@@ -1359,6 +1399,8 @@ export const LedgerScreen: React.FC<LedgerScreenProps> = ({
                             >
                               {hasInlineRefund
                                 ? '实收 +'
+                                : hasCardRefund
+                                ? '净支 -'
                                 : hasCreditOffset
                                 ? '新充 -'
                                 : hasPlatRefund
@@ -2061,6 +2103,30 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '800',
     color: '#059669',
+  },
+  statusCardRefundPill: {
+    backgroundColor: '#E0F2FE',
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  statusCardRefundText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#0369A1',
+  },
+  inlineCardRefundBadge: {
+    backgroundColor: '#E0F2FE',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  inlineCardRefundText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#0369A1',
   },
   inlineCreditUsedBadge: {
     backgroundColor: '#ECFDF5',
